@@ -1,0 +1,102 @@
+module postgres.Snapshots.
+
+import std.core.Option.{None, Some}.
+import std.core.Result.{Err, Ok}.
+import std.core.{Error, Result}.
+import std.data.Json.
+import std.db.Postgres.{Connection, query_one}.
+
+type SnapshotProtocol.
+
+/** Captures tables, views, columns, constraints, indexes and enums in one catalog statement.
+ * The caller owns the transaction and migration lock.
+ */
+pub catalog(connection: Connection): Result[Json, Error] ->
+    case query_one(connection, catalog_sql(), []) {
+        Err(reason) -> Err(reason);
+        Ok(None) -> Err(Error(SnapshotProtocol, "Catalog query returned no row"));
+        Ok(Some(row)) -> row.json("catalog")
+    }.
+
+catalog_sql(): String ->
+    "WITH catalog_relation AS (SELECT table_schema, table_name, table_type\n"
+    + "FROM information_schema.tables\n"
+    + "WHERE table_schema <> 'information_schema'\n"
+    + "  AND table_schema NOT LIKE 'pg_%'\n"
+    + "  AND table_name <> 'terlan_schema_migrations'\n"
+    + "ORDER BY table_schema, table_name),\n"
+    + "catalog_column AS (SELECT table_schema,\n"
+    + "       table_name,\n"
+    + "       column_name,\n"
+    + "       ordinal_position::bigint AS ordinal_position,\n"
+    + "       data_type,\n"
+    + "       udt_schema,\n"
+    + "       udt_name,\n"
+    + "       (is_nullable = 'YES') AS nullable,\n"
+    + "       column_default,\n"
+    + "       (is_identity = 'YES') AS identity,\n"
+    + "       identity_generation,\n"
+    + "       (is_generated <> 'NEVER') AS generated,\n"
+    + "       generation_expression\n"
+    + "FROM information_schema.columns\n"
+    + "WHERE table_schema <> 'information_schema'\n"
+    + "  AND table_schema NOT LIKE 'pg_%'\n"
+    + "  AND table_name <> 'terlan_schema_migrations'\n"
+    + "ORDER BY table_schema, table_name, ordinal_position),\n"
+    + "catalog_constraint AS (SELECT namespace.nspname AS table_schema,\n"
+    + "       relation.relname AS table_name,\n"
+    + "       constraint_row.conname AS constraint_name,\n"
+    + "       constraint_row.contype::text AS constraint_type,\n"
+    + "       pg_get_constraintdef(constraint_row.oid, true) AS definition\n"
+    + "FROM pg_constraint AS constraint_row\n"
+    + "JOIN pg_class AS relation ON relation.oid = constraint_row.conrelid\n"
+    + "JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace\n"
+    + "WHERE namespace.nspname <> 'information_schema'\n"
+    + "  AND namespace.nspname NOT LIKE 'pg_%'\n"
+    + "  AND relation.relname <> 'terlan_schema_migrations'\n"
+    + "ORDER BY namespace.nspname, relation.relname, constraint_row.conname),\n"
+    + "catalog_index AS (SELECT schemaname AS table_schema,\n"
+    + "       tablename AS table_name,\n"
+    + "       indexname AS index_name,\n"
+    + "       indexdef AS definition\n"
+    + "FROM pg_indexes\n"
+    + "WHERE schemaname <> 'information_schema'\n"
+    + "  AND schemaname NOT LIKE 'pg_%'\n"
+    + "  AND tablename <> 'terlan_schema_migrations'\n"
+    + "ORDER BY schemaname, tablename, indexname),\n"
+    + "catalog_enum AS (SELECT namespace.nspname AS type_schema,\n"
+    + "       enum_type.typname AS type_name,\n"
+    + "       enum_value.enumlabel AS label, enum_value.enumsortorder AS label_order\n"
+    + "FROM pg_type AS enum_type\n"
+    + "JOIN pg_namespace AS namespace ON namespace.oid = enum_type.typnamespace\n"
+    + "JOIN pg_enum AS enum_value ON enum_value.enumtypid = enum_type.oid\n"
+    + "WHERE namespace.nspname <> 'information_schema'\n"
+    + "  AND namespace.nspname NOT LIKE 'pg_%'\n"
+    + "ORDER BY namespace.nspname, enum_type.typname, enum_value.enumsortorder)SELECT jsonb_build_object(\n"
+    + "  'databaseProduct', 'PostgreSQL',\n"
+    + "  'relations', COALESCE((SELECT jsonb_agg(jsonb_build_object(\n"
+    + "    'schema', r.table_schema, 'name', r.table_name, 'kind', r.table_type,\n"
+    + "    'columns', COALESCE((SELECT jsonb_agg(jsonb_build_object(\n"
+    + "      'name', c.column_name, 'ordinal', c.ordinal_position, 'dataType', c.data_type,\n"
+    + "      'userTypeSchema', c.udt_schema, 'userTypeName', c.udt_name,\n"
+    + "      'nullable', c.nullable, 'default', c.column_default, 'identity', c.identity,\n"
+    + "      'identityGeneration', c.identity_generation, 'generated', c.generated,\n"
+    + "      'generationExpression', c.generation_expression\n"
+    + "    ) ORDER BY c.ordinal_position) FROM catalog_column c\n"
+    + "      WHERE c.table_schema = r.table_schema AND c.table_name = r.table_name), '[]'::jsonb),\n"
+    + "    'constraints', COALESCE((SELECT jsonb_agg(jsonb_build_object(\n"
+    + "      'name', c.constraint_name, 'kind', c.constraint_type, 'definition', c.definition\n"
+    + "    ) ORDER BY c.constraint_name) FROM catalog_constraint c\n"
+    + "      WHERE c.table_schema = r.table_schema AND c.table_name = r.table_name), '[]'::jsonb),\n"
+    + "    'indexes', COALESCE((SELECT jsonb_agg(jsonb_build_object(\n"
+    + "      'name', i.index_name, 'definition', i.definition\n"
+    + "    ) ORDER BY i.index_name) FROM catalog_index i\n"
+    + "      WHERE i.table_schema = r.table_schema AND i.table_name = r.table_name), '[]'::jsonb)\n"
+    + "  ) ORDER BY r.table_schema, r.table_name) FROM catalog_relation r), '[]'::jsonb),\n"
+    + "  'enums', COALESCE((SELECT jsonb_agg(jsonb_build_object(\n"
+    + "    'schema', e.type_schema, 'name', e.type_name, 'labels', e.labels\n"
+    + "  ) ORDER BY e.type_schema, e.type_name) FROM (\n"
+    + "    SELECT type_schema, type_name, jsonb_agg(label ORDER BY label_order) AS labels\n"
+    + "    FROM catalog_enum GROUP BY type_schema, type_name\n"
+    + "  ) e), '[]'::jsonb)\n"
+    + ") AS catalog\n".

@@ -1,0 +1,96 @@
+#!/usr/bin/env -S terlc run
+import postgres.Driver.{Pool, connect}.
+import postgres.Migrations.
+import std.core.Option.Some.
+import std.core.Result.{Err, Ok}.
+import std.core.{Error, Result}.
+import std.core.String.
+import std.db.Postgres.{Connection, batch_execute, query_one, transaction}.
+import std.io.{Directory, File}.
+import std.io.Console.{eprintln, println}.
+import std.system.{Environment, Process}.
+
+reported(result: Result[String, Error]): Bool ->
+    case result {
+        Ok(_) -> true;
+        Err(reason) -> let _printed = eprintln(reason.message); false
+    }.
+
+contend(connection: Connection, pool: Pool, directory: String, planner: String,
+    output: String): Result[String, Error] ->
+    when {
+        Ok(Some(row)) <- query_one(connection,
+            "SELECT pg_try_advisory_xact_lock(1413829196, 1296648018) AS acquired", []);
+        Ok(true) <- row.bool("acquired")
+    } else { _ -> Ok("lock test did not acquire lock") };
+    Migrations.snapshot(pool, directory, planner, output, false).
+
+legacy(compiler: String, directory: String, output: String): Bool ->
+    case Process.command(compiler).with_arguments(["db", "snapshot", directory, "--output", output])
+        .with_timeout_ms(180_000).run() {
+        Err(reason) -> let _printed = eprintln(reason.message); false;
+        Ok(result) -> if {
+            result.status == 0 -> true;
+            _ -> let _printed = eprintln(result.stderr); false
+        }
+    }.
+
+verify(root: String): Bool ->
+    let directory = root + "/migrations";
+    let output = root + "/package.json";
+    let baseline = root + "/legacy.json";
+    let migration = directory + "/20261211000000_snapshot_fixture.sql";
+    when {
+        Some(url) <- Environment.get("TERLAN_DATABASE_URL");
+        Some(planner) <- Environment.get("TERLAN_MIGRATIONS");
+        Some(compiler) <- Environment.get("TERLC");
+        Ok(pool) <- connect(url);
+        Ok(other) <- connect(url);
+        Ok(_) <- Directory.create_all(directory);
+        Ok(_) <- File.write_text(migration,
+            "-- +terlan Up\n"
+            + "CREATE TYPE priority AS ENUM ('z-last', 'a-first', 'middle');\n"
+            + "CREATE TABLE snapshot_probe (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, "
+            + "name text NOT NULL DEFAULT 'new', rank priority, "
+            + "size integer GENERATED ALWAYS AS (length(name)) STORED, CHECK (length(name) > 0));\n"
+            + "CREATE INDEX snapshot_name ON snapshot_probe(name);\n"
+            + "CREATE VIEW snapshot_names AS SELECT name FROM snapshot_probe;\n"
+            + "CREATE SCHEMA snapshot_extra;\n"
+            + "CREATE TABLE snapshot_extra.referenced (id bigint REFERENCES snapshot_probe(id));\n");
+        Err(pending) <- Migrations.snapshot(pool, directory, planner, output, false);
+        true <- pending.message.contains("error[db.snapshot.pending_migrations]");
+        Ok(1) <- Migrations.apply(pool, directory, planner);
+        true <- reported(Migrations.snapshot(pool, directory, planner, output, false));
+        true <- legacy(compiler, directory, baseline);
+        Ok(expected) <- File.read_text(baseline);
+        Ok(actual) <- File.read_text(output);
+        true <- expected == actual;
+        true <- actual.contains("z-last");
+        true <- actual.contains("generationExpression");
+        true <- reported(Migrations.snapshot(pool, directory, planner, output, true));
+        Err(conflict) <- transaction[String](other,
+            (connection) -> contend(connection, pool, directory, planner, output));
+        true <- conflict.message.contains("error[db.migration.lock_conflict]");
+        Ok(_) <- batch_execute(pool, "ALTER TABLE snapshot_probe ADD COLUMN detail text;");
+        Err(dirty) <- Migrations.snapshot(pool, directory, planner, output, true);
+        true <- dirty.message.contains("error[db.schema.dirty]");
+        Ok(unchanged) <- File.read_text(output);
+        true <- unchanged == actual;
+        true <- reported(Migrations.snapshot(pool, directory, planner, output, false));
+        true <- reported(Migrations.snapshot(pool, directory, planner, output, true));
+        Ok(_) <- File.write_text(migration, "-- +terlan Up\nSELECT 1;\n");
+        Err(changed) <- Migrations.snapshot(pool, directory, planner, output, false)
+    } else { _ -> false };
+    changed.message.contains("error[db.migration.checksum_mismatch]").
+
+run(): Bool ->
+    case Directory.create_temporary("postgres-snapshot") {
+        Err(_) -> false;
+        Ok(root) ->
+            let passed = verify(root);
+            let removed = Directory.remove_all(root);
+            passed and removed == Ok(Unit)
+    }.
+
+assert(run());
+println("Package snapshot verified legacy bytes, catalog metadata, locking, pending migrations, drift, and checksums").

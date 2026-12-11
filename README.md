@@ -14,7 +14,22 @@ Migration SQL is trusted application code. The complete batch goes to PostgreSQL
 
 `terlc run tests/DevelopmentDatabase.terls` checks these guards without connecting. To check environment overrides, run the script with `-- --environment-override` and either `PGHOSTADDR` or `PGSERVICE` set.
 
+Non-web applications can call the migration API directly. They can also provide `scripts/Migrate.terls` in their own Terlan project for the compiler's database command to invoke. The script receives action, absolute migration directory, development flag, and confirmation flag as arguments. `TERLAN_DATABASE_URL` carries the connection URL and `TERLAN_MIGRATIONS` identifies the planner. The action is `apply`, `status`, `rebuild`, or `reset`. The script selects its pinned provider through ordinary imports. Set `TERLC` to the compiler executable and run `terlc run tests/LegacyCli.terls` to check this delegation contract without connecting to a database.
+
 Run `terlc run tests/Migrations.terls` from this repository with `TERLAN_DATABASE_URL` pointing to an empty disposable database and `TERLAN_MIGRATIONS` pointing to the planner. The test creates a probe table and migration history, exercises rollback, replay, and guarded rebuilds, and leaves its database data for inspection.
+
+`Migrations.snapshot(pool, directory, planner, output, check)` captures or checks
+the schema while holding the shared migration lock. `postgres.Snapshots.catalog`
+owns the PostgreSQL catalog query, executed as one statement. The adapter sends
+the catalog and locked migration history to `terlan-migrations snapshot` over
+stdin. The tool rejects pending or mismatched migrations, computes the existing
+version-one fingerprints, and writes or checks the requested file. A failed
+check leaves the file unchanged.
+
+Run `terlc run tests/SnapshotTool.terls` with `TERLAN_MIGRATIONS` set for offline
+protocol tests. Run `terlc run tests/Snapshots.terls` with `TERLC`,
+`TERLAN_MIGRATIONS`, and a disposable `TERLAN_DATABASE_URL` for catalog coverage,
+byte compatibility with legacy snapshots, lock contention, and drift checks.
 
 ## Offline SQL verification
 

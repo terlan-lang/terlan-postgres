@@ -10,6 +10,7 @@ import std.data.Json.
 import std.db.Postgres.{Connection, Row, batch_execute, execute, query, query_one, transaction}.
 import std.system.Process.
 import postgres.DevelopmentDatabase.
+import postgres.Snapshots.
 
 type MigrationFailed.
 type MigrationLockConflict.
@@ -22,6 +23,30 @@ pub apply(pool: Pool, directory: String, planner: String): Result[Int, Error] ->
 /** Reads current database history and compares it with local migration files. */
 pub status(pool: Pool, directory: String, planner: String): Result[String, Error] ->
     transaction[String](pool, (connection) -> status_locked(connection, directory, planner)).
+
+/** Captures or checks the schema under the migration lock using the shared snapshot tool. */
+pub snapshot(pool: Pool, directory: String, planner: String, output: String,
+    check: Bool): Result[String, Error] ->
+    transaction[String](pool, (connection) -> snapshot_locked(connection, directory, planner, output, check)).
+
+snapshot_locked(connection: Connection, directory: String, planner: String, output: String,
+    check: Bool): Result[String, Error] ->
+    when {
+        Ok(_) <- acquire(connection);
+        Ok(applied) <- history(connection);
+        Ok(catalog) <- Snapshots.catalog(connection)
+    } else { Err(reason) -> Err(reason) };
+    let base_arguments = ["snapshot", directory, "--capture", "-", "--output", output];
+    let arguments = if { check -> base_arguments.concat(["--check"]); _ -> base_arguments };
+    let capture = Json.encode({schema: "terlan.schema-capture.v1", catalog: catalog, history: applied});
+    case Process.command(planner).with_arguments(arguments)
+        .with_stdin(capture.to_string()).with_timeout_ms(60_000).run() {
+        Err(reason) -> Err(Error(MigrationFailed, reason.message));
+        Ok(result) -> if {
+            result.status == 0 -> Ok(result.stdout);
+            _ -> Err(Error(MigrationFailed, result.stderr))
+        }
+    }.
 
 /** Resets the public schema and reapplies migrations on an explicitly confirmed local target. */
 pub rebuild_development(url: String, directory: String, planner: String,

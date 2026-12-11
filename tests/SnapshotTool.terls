@@ -1,0 +1,64 @@
+#!/usr/bin/env -S terlc run
+import std.collections.List.
+import std.core.Option.Some.
+import std.core.Result.{Err, Ok}.
+import std.core.String.
+import std.data.Json.
+import std.io.{Directory, File}.
+import std.io.Console.{eprintln, println}.
+import std.system.{Environment, Process}.
+
+command(tool: String, args: List[String], input: String, status: Int, marker: String): Bool ->
+    case Process.command(tool).with_arguments(["snapshot" | args])
+        .with_stdin(input).with_timeout_ms(60_000).run() {
+        Err(reason) -> let _printed = eprintln(reason.message); false;
+        Ok(result) -> if {
+            result.status == status and (result.stdout + result.stderr).contains(marker) -> true;
+            _ -> let _printed = eprintln("Snapshot tool failed: " + result.stdout + result.stderr); false
+        }
+    }.
+
+empty_values(): List[Json] -> [].
+
+verify(root: String, tool: String): Bool ->
+    let directory = root + "/migrations";
+    let output = root + "/snapshot.json";
+    let capture_file = root + "/capture.json";
+    let empty = empty_values();
+    let capture = Json.encode({schema: "terlan.schema-capture.v1",
+        catalog: {databaseProduct: "PostgreSQL", relations: empty, enums: empty}, history: empty}).to_string();
+    let unsupported = Json.encode({schema: "terlan.schema-capture.v1",
+        catalog: {databaseProduct: "MySQL", relations: empty, enums: empty}, history: empty}).to_string();
+    let args = [directory, "--capture", "-", "--output", output];
+    when {
+        Ok(_) <- Directory.create_all(directory);
+        true <- command(tool, args, capture, 0, "wrote schema snapshot");
+        Ok(baseline) <- File.read_text(output);
+        true <- command(tool, args.concat(["--check"]), capture, 0, "validated schema snapshot");
+        Ok(_) <- File.write_text(capture_file, capture);
+        true <- command(tool, [directory, "--capture", capture_file, "--output", output, "--check"], "", 0, "validated");
+        true <- command(tool, args, "{broken", 1, "error[db.snapshot.capture]");
+        true <- command(tool, args, unsupported, 1, "error[db.snapshot.unsupported_contract]");
+        true <- command(tool, args.concat(["--check", "--check"]), capture, 2, "Usage:");
+        true <- command(tool, args.concat(["--unknown"]), capture, 2, "Usage:");
+        true <- command(tool, [directory], capture, 2, "Usage:");
+        true <- command(tool, args.concat(["--output"]), capture, 2, "Usage:");
+        Ok(unchanged) <- File.read_text(output);
+        true <- unchanged == baseline;
+        Ok(_) <- File.write_text(directory + "/20261211000000_pending.sql", "-- +terlan Up\nSELECT 1;\n");
+        true <- command(tool, args, capture, 1, "error[db.snapshot.pending_migrations]");
+        Ok(still_unchanged) <- File.read_text(output)
+    } else { _ -> false };
+    still_unchanged == baseline.
+
+run(): Bool ->
+    when {
+        Some(tool) <- Environment.get("TERLAN_MIGRATIONS");
+        Ok(root) <- Directory.create_temporary("snapshot-tool")
+    } else { _ -> false };
+    let passed = verify(root, tool);
+    let removed = Directory.remove_all(root);
+    passed and removed == Ok(Unit).
+
+assert(run());
+println("Standalone snapshot tool verified stdin/file capture, strict flags, contract errors, pending migrations, and unchanged output on failure").
