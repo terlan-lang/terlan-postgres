@@ -1,0 +1,84 @@
+#!/usr/bin/env -S terlc run
+import postgres.Driver.{Pool, connect}.
+import postgres.Migrations.
+import std.core.Option.Some.
+import std.core.Result.{Err, Ok}.
+import std.core.{Error, Result}.
+import std.core.String.
+import std.db.Postgres.{Connection, query_one, transaction}.
+import std.io.{Directory, File}.
+import std.io.Console.{eprintln, println}.
+import std.system.Environment.
+
+count_is(pool: Pool, sql: String, expected: Int): Bool ->
+    case query_one(pool, sql, []) {
+        Ok(Some(row)) -> row.int("n") == Ok(expected);
+        _ -> false
+    }.
+
+applied(result: Result[Int, Error], expected: Int): Bool ->
+    case result {
+        Ok(count) -> count == expected;
+        Err(error) -> let _printed = eprintln(error.message); false
+    }.
+
+contend(connection: Connection, pool: Pool, directory: String, planner: String): Result[Int, Error] ->
+    case query_one(connection,
+        "SELECT pg_try_advisory_xact_lock(1413829196, 1296648018) AS acquired", []) {
+        Ok(Some(row)) -> case row.bool("acquired") {
+            Ok(true) -> Migrations.apply(pool, directory, planner);
+            _ -> Ok(-1)
+        };
+        Err(reason) -> Err(reason);
+        _ -> Ok(-1)
+    }.
+
+verify(directory: String): Bool ->
+    when {
+        Some(url) <- Environment.get("TERLAN_DATABASE_URL");
+        Some(planner) <- Environment.get("TERLAN_MIGRATIONS");
+        Ok(pool) <- connect(url);
+        Ok(other) <- connect(url);
+        Ok(_) <- File.write_text(directory + "/20261211000000_create_probe.sql",
+            "-- +terlan Up\nCREATE TABLE migration_probe (value text NOT NULL);\n"
+            + "DO $$ BEGIN INSERT INTO migration_probe VALUES ('semi;colon'); END $$;\n");
+        true <- applied(Migrations.apply(pool, directory, planner), 1);
+        true <- applied(Migrations.apply(pool, directory, planner), 0);
+        Ok(status) <- Migrations.status(pool, directory, planner);
+        true <- status.contains("0 pending, 1 applied");
+        true <- count_is(pool, "SELECT count(*) AS n FROM migration_probe WHERE value = 'semi;colon'", 1);
+        Ok(_) <- File.write_text(directory + "/20261211000001_add_probe.sql",
+            "-- +terlan Up\nINSERT INTO migration_probe VALUES ('earlier migration');\n");
+        Ok(_) <- File.write_text(directory + "/20261211000002_fail_probe.sql",
+            "-- +terlan Up\nINSERT INTO migration_probe VALUES ('must roll back');\n"
+            + "INSERT INTO missing_migration_table VALUES (1);\n");
+        Err(_) <- Migrations.apply(pool, directory, planner);
+        true <- count_is(pool, "SELECT count(*) AS n FROM migration_probe", 1);
+        true <- count_is(pool, "SELECT count(*) AS n FROM terlan_schema_migrations", 1);
+        Ok(_) <- File.write_text(directory + "/20261211000002_fail_probe.sql",
+            "-- +terlan Up\nINSERT INTO migration_probe VALUES ('recovered');\n");
+        Err(conflict) <- transaction[Int](other,
+            (connection) -> contend(connection, pool, directory, planner));
+        true <- conflict.message.contains("error[db.migration.lock_conflict]");
+        true <- count_is(pool, "SELECT count(*) AS n FROM migration_probe", 1);
+        true <- applied(Migrations.apply(pool, directory, planner), 2);
+        true <- count_is(pool, "SELECT count(*) AS n FROM migration_probe", 3);
+        Ok(_) <- File.write_text(directory + "/20261211000000_create_probe.sql",
+            "-- +terlan Up\nDROP TABLE migration_probe;\n");
+        Err(changed) <- Migrations.apply(pool, directory, planner)
+    } else { _ -> false };
+    changed.message.contains("error[db.migration.checksum_mismatch]")
+        and count_is(pool, "SELECT count(*) AS n FROM migration_probe", 3)
+        and count_is(pool, "SELECT count(*) AS n FROM terlan_schema_migrations", 3).
+
+run(): Bool ->
+    case Directory.create_temporary("postgres-migrations") {
+        Err(_) -> false;
+        Ok(directory) ->
+            let passed = verify(directory);
+            let removed = Directory.remove_all(directory);
+            passed and removed == Ok(Unit)
+    }.
+
+assert(run());
+println("PostgreSQL package migrations verified replay, batch rollback, locking, and checksum rejection").

@@ -1,0 +1,122 @@
+module postgres.Migrations.
+
+import postgres.Driver.Pool.
+import std.collections.List.
+import std.core.Option.{None, Some}.
+import std.core.Result.{Err, Ok}.
+import std.core.{Error, Result}.
+import std.data.Json.
+import std.db.Postgres.{Connection, Row, batch_execute, execute, query, query_one, transaction}.
+import std.system.Process.
+
+type MigrationFailed.
+type MigrationLockConflict.
+type MigrationProtocol.
+
+/** Applies the planner's pending migrations and history atomically under the shared lock. */
+pub apply(pool: Pool, directory: String, planner: String): Result[Int, Error] ->
+    transaction[Int](pool, (connection) -> apply_locked(connection, directory, planner)).
+
+/** Reads current database history and compares it with local migration files. */
+pub status(pool: Pool, directory: String, planner: String): Result[String, Error] ->
+    transaction[String](pool, (connection) -> status_locked(connection, directory, planner)).
+
+acquire(connection: Connection): Result[Unit, Error] ->
+    case query_one(connection,
+        "SELECT pg_try_advisory_xact_lock(1413829196, 1296648018) AS acquired", []) {
+        Err(reason) -> Err(reason);
+        Ok(None) -> Err(Error(MigrationProtocol, "Migration lock query returned no row"));
+        Ok(Some(row)) -> case row.bool("acquired") {
+            Ok(true) -> Ok(Unit);
+            Ok(false) -> Err(Error(MigrationLockConflict,
+                "error[db.migration.lock_conflict]: Another migration command owns the database lock."));
+            Err(reason) -> Err(reason)
+        }
+    }.
+
+history(connection: Connection): Result[Json, Error] ->
+    when {
+        Ok(_) <- execute(connection,
+            "CREATE TABLE IF NOT EXISTS terlan_schema_migrations (version TEXT PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())", []);
+        Ok(rows) <- query(connection,
+            "SELECT version, name, checksum, to_char(applied_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS applied_at FROM terlan_schema_migrations ORDER BY version ASC", [])
+    } else { Err(reason) -> Err(reason) };
+    history_rows(rows, Json.array()).
+
+history_rows(rows: List[Row], values: Json): Result[Json, Error] ->
+    case rows {
+        [] -> Ok(values);
+        [row | rest] ->
+            when {
+                Ok(version) <- row.string("version");
+                Ok(name) <- row.string("name");
+                Ok(checksum) <- row.string("checksum");
+                Ok(applied_at) <- row.string("applied_at")
+            } else { Err(reason) -> Err(reason) };
+            history_rows(rest, values.push({version: version, name: name,
+                checksum: checksum, applied_at: applied_at}))
+    }.
+
+invoke(planner: String, command: String, directory: String, applied: Json): Result[String, Error] ->
+    case Process.command(planner).with_arguments([command, directory, "--history", "-"])
+        .with_stdin(applied.to_string()).with_timeout_ms(60_000).run() {
+        Err(reason) -> Err(Error(MigrationFailed, reason.message));
+        Ok(output) -> if {
+            output.status == 0 -> Ok(output.stdout);
+            _ -> Err(Error(MigrationFailed, output.stderr))
+        }
+    }.
+
+status_locked(connection: Connection, directory: String, planner: String): Result[String, Error] ->
+    when {
+        Ok(_) <- acquire(connection);
+        Ok(applied) <- history(connection)
+    } else { Err(reason) -> Err(reason) };
+    invoke(planner, "status", directory, applied).
+
+apply_locked(connection: Connection, directory: String, planner: String): Result[Int, Error] ->
+    when {
+        Ok(_) <- acquire(connection);
+        Ok(applied) <- history(connection);
+        Ok(source) <- invoke(planner, "plan", directory, applied)
+    } else { Err(reason) -> Err(reason) };
+    case Json.parse(source) {
+        Err(reason) -> Err(Error(MigrationProtocol, reason.message));
+        Ok(document) -> execute_plan(connection, document)
+    }.
+
+execute_plan(connection: Connection, document: Json): Result[Int, Error] ->
+    when {
+        Ok(schema) <- document.get("schema");
+        Ok("terlan.migration-plan.v1") <- schema.as_string();
+        Ok(pending) <- document.get("pending");
+        Ok(count) <- pending.length()
+    } else { _ -> Err(Error(MigrationProtocol, "Invalid migration plan envelope")) };
+    execute_pending(connection, pending, 0, count).
+
+execute_pending(connection: Connection, pending: Json, index: Int, count: Int): Result[Int, Error] ->
+    if {
+        index == count -> Ok(count);
+        _ ->
+            when {
+                Ok(entry) <- pending.at(index);
+                Ok(sql_value) <- entry.get("up_sql");
+                Ok(sql) <- sql_value.as_string();
+                Ok(version_value) <- entry.get("version");
+                Ok(version) <- version_value.as_string();
+                Ok(name_value) <- entry.get("name");
+                Ok(name) <- name_value.as_string();
+                Ok(checksum_value) <- entry.get("checksum");
+                Ok(checksum) <- checksum_value.as_string()
+            } else { _ -> Err(Error(MigrationProtocol, "Invalid migration plan entry")) };
+            when {
+                Ok(_) <- batch_execute(connection, sql);
+                Ok(1) <- execute(connection,
+                    "INSERT INTO terlan_schema_migrations (version, name, checksum) VALUES ($1, $2, $3)",
+                    [Json.string(version), Json.string(name), Json.string(checksum)])
+            } else {
+                Err(reason) -> Err(reason);
+                _ -> Err(Error(MigrationProtocol, "Migration history insert affected no row"))
+            };
+            execute_pending(connection, pending, index + 1, count)
+    }.

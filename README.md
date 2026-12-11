@@ -2,6 +2,16 @@
 
 Import `postgres.Driver` and call `Driver.connect(url)` to obtain an actor-owned PostgreSQL pool. The pool uses the existing `std.db.Postgres` query and transaction operations. Live execution currently requires a Terlan runtime with the `postgres-libpq` feature.
 
+## Migrations
+
+`postgres.Migrations.apply(pool, directory, planner)` returns the number of newly applied migrations. `Migrations.status(pool, directory, planner)` returns the shared tool's status report. `planner` is the path to the `terlan-migrations` executable. These operations require the runtime's `Postgres.batch_execute` operation.
+
+The package acquires the transaction advisory lock shared with `terlc db`, creates the existing `terlan_schema_migrations` history table when needed, and reads history under the lock. It passes that history to the database-independent planner over standard input. Pending SQL batches and their parameterized history inserts execute in one transaction. Any failure rolls back all pending migrations in that call. A competing migration receives a lock-conflict error. Already applied migrations retain their original checksums.
+
+Migration SQL is trusted application code. The complete batch goes to PostgreSQL, preserving dollar-quoted function bodies and semicolons within strings. Migration files must leave transaction control to the adapter.
+
+Run `terlc run tests/Migrations.terls` from this repository with `TERLAN_DATABASE_URL` pointing to an empty disposable database and `TERLAN_MIGRATIONS` pointing to the planner. The test creates a probe table and migration history, exercises rollback and replay, and leaves its database data for inspection.
+
 ## Offline SQL verification
 
 Set `sql_verifier = "terlan-postgres"` under `[build]` in the application's `terlan.toml`. Use the alias of the pinned Git dependency if you gave it a different name. After `terlc package fetch`, `terlc check` loads the package's `sql-verifier-v1.wasm` from that revision. It runs offline with no host imports. Errors point to the SQL template in Terlan source.
@@ -14,7 +24,7 @@ SELECT id FROM users WHERE id = $1 LIMIT 1
 SQL
 ```
 
-The verifier uses the PostgreSQL dialect of `sqlparser` and runs offline without libpq. It checks statement syntax and parameter positions. The compiler currently provides result-shape inference and schema checks.
+Both entry points use the PostgreSQL dialect of `sqlparser` and run offline without libpq. The count-only entry point checks statement syntax and parameter positions.
 
 To refresh the shipped Wasm module after editing the verifier, build from the repository root with Rust 1.96 and the `wasm32-unknown-unknown` target.
 
@@ -23,7 +33,7 @@ cargo build --locked --release --lib --manifest-path verifier/Cargo.toml --targe
 cp verifier/target/wasm32-unknown-unknown/release/terlan_postgres_verify.wasm sql-verifier-v1.wasm
 ```
 
-The same module exports `sql_analyze` for compilers that send typed slots. Its input contains bound SQL, the ordered Terlan scalar types, and an optional verified catalog snapshot. The response supplies the operation, transaction requirement, cardinality, and projected fields. For simple single-table selects, the snapshot also supplies column types and nullability. Run the same analysis from the package root with the standalone executable.
+Terlan 0.0.11 requires the module's `sql_analyze` export for typed SQL. Its input contains bound SQL, the ordered Terlan scalar types, and an optional verified catalog snapshot. The response supplies the operation, transaction requirement, cardinality, and projected fields. For simple single-table selects, the snapshot also supplies column types and nullability. Run the same analysis from the package root with the standalone executable.
 
 ```sh
 verifier/target/debug/terlan-postgres-verify --analyze <<'JSON'
