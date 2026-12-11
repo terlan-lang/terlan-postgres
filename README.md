@@ -4,7 +4,9 @@ Import `postgres.Driver` and call `Driver.connect(url)` to obtain an actor-owned
 
 ## Offline SQL verification
 
-Build the package verifier with `cargo build --locked --manifest-path verifier/Cargo.toml`. It reads one bound SQL statement from standard input. Pass the number of Terlan interpolations as its argument. A successful check exits with status 0. A syntax error, an unexpected parameter, or a missing parameter produces a diagnostic on standard error.
+Set `sql_verifier = "terlan-postgres"` under `[build]` in the application's `terlan.toml`. Use the alias of the pinned Git dependency if you gave it a different name. After `terlc package fetch`, `terlc check` loads the package's `sql-verifier-v1.wasm` from that revision. It runs offline with no host imports. Errors point to the SQL template in Terlan source.
+
+For standalone use, build the same verifier with `cargo build --locked --manifest-path verifier/Cargo.toml`. It reads one bound SQL statement from standard input. Pass the number of Terlan interpolations as its argument. A successful check exits with status 0. A syntax error, an unexpected parameter, or a missing parameter produces a diagnostic on standard error.
 
 ```sh
 verifier/target/debug/terlan-postgres-verify 1 <<'SQL'
@@ -12,4 +14,11 @@ SELECT id FROM users WHERE id = $1 LIMIT 1
 SQL
 ```
 
-The verifier uses the PostgreSQL dialect of `sqlparser` and runs offline without libpq. It checks statement syntax and parameter positions. Schema validation and automatic dispatch from `terlc check` to the package verifier are pending. The compiler still uses its built-in checks.
+The verifier uses the PostgreSQL dialect of `sqlparser` and runs offline without libpq. It checks statement syntax and parameter positions. The compiler currently provides result-shape inference and schema checks.
+
+To refresh the shipped Wasm module after editing the verifier, build from the repository root with Rust 1.96 and the `wasm32-unknown-unknown` target.
+
+```sh
+cargo build --locked --release --lib --manifest-path verifier/Cargo.toml --target wasm32-unknown-unknown
+cp verifier/target/wasm32-unknown-unknown/release/terlan_postgres_verify.wasm sql-verifier-v1.wasm
+```

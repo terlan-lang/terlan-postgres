@@ -9,3 +9,12 @@ publish = false
 
 [dependencies]
 sqlparser = { version = "=0.63.0", features = ["visitor"] }
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"
