@@ -40,8 +40,8 @@ verify(directory: String): Bool ->
         Ok(pool) <- connect(url);
         Ok(other) <- connect(url);
         Ok(_) <- File.write_text(directory + "/20261211000000_create_probe.sql",
-            "-- +terlan Up\nCREATE TABLE migration_probe (value text NOT NULL);\n"
-            + "DO $$ BEGIN INSERT INTO migration_probe VALUES ('semi;colon'); END $$;\n");
+            "-- +terlan Up\nSELECT 1;\nCREATE TABLE migration_probe (value text NOT NULL);\n"
+            + "DO $$ BEGIN INSERT INTO migration_probe VALUES ('semi;colon'); END $$;\nSELECT 1;\n");
         true <- applied(Migrations.apply(pool, directory, planner), 1);
         true <- applied(Migrations.apply(pool, directory, planner), 0);
         Ok(status) <- Migrations.status(pool, directory, planner);
@@ -52,7 +52,9 @@ verify(directory: String): Bool ->
         Ok(_) <- File.write_text(directory + "/20261211000002_fail_probe.sql",
             "-- +terlan Up\nINSERT INTO migration_probe VALUES ('must roll back');\n"
             + "INSERT INTO missing_migration_table VALUES (1);\n");
-        Err(_) <- Migrations.apply(pool, directory, planner);
+        Err(failure) <- Migrations.apply(pool, directory, planner);
+        true <- failure.message.contains("missing_migration_table");
+        true <- not failure.message.contains("another command is already in progress");
         true <- count_is(pool, "SELECT count(*) AS n FROM migration_probe", 1);
         true <- count_is(pool, "SELECT count(*) AS n FROM terlan_schema_migrations", 1);
         Ok(_) <- File.write_text(directory + "/20261211000002_fail_probe.sql",

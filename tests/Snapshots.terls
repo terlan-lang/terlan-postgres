@@ -8,7 +8,7 @@ import std.core.String.
 import std.db.Postgres.{Connection, batch_execute, query_one, transaction}.
 import std.io.{Directory, File}.
 import std.io.Console.{eprintln, println}.
-import std.system.{Environment, Process}.
+import std.system.Environment.
 
 reported(result: Result[String, Error]): Bool ->
     case result {
@@ -25,25 +25,13 @@ contend(connection: Connection, pool: Pool, directory: String, planner: String,
     } else { _ -> Ok("lock test did not acquire lock") };
     Migrations.snapshot(pool, directory, planner, output, false).
 
-legacy(compiler: String, directory: String, output: String): Bool ->
-    case Process.command(compiler).with_arguments(["db", "snapshot", directory, "--output", output])
-        .with_timeout_ms(180_000).run() {
-        Err(reason) -> let _printed = eprintln(reason.message); false;
-        Ok(result) -> if {
-            result.status == 0 -> true;
-            _ -> let _printed = eprintln(result.stderr); false
-        }
-    }.
-
 verify(root: String): Bool ->
     let directory = root + "/migrations";
     let output = root + "/package.json";
-    let baseline = root + "/legacy.json";
     let migration = directory + "/20261211000000_snapshot_fixture.sql";
     when {
         Some(url) <- Environment.get("TERLAN_DATABASE_URL");
         Some(planner) <- Environment.get("TERLAN_MIGRATIONS");
-        Some(compiler) <- Environment.get("TERLC");
         Ok(pool) <- connect(url);
         Ok(other) <- connect(url);
         Ok(_) <- Directory.create_all(directory);
@@ -61,8 +49,7 @@ verify(root: String): Bool ->
         true <- pending.message.contains("error[db.snapshot.pending_migrations]");
         Ok(1) <- Migrations.apply(pool, directory, planner);
         true <- reported(Migrations.snapshot(pool, directory, planner, output, false));
-        true <- legacy(compiler, directory, baseline);
-        Ok(expected) <- File.read_text(baseline);
+        Ok(expected) <- File.read_text("tests/fixtures/schema-v1.json");
         Ok(actual) <- File.read_text(output);
         true <- expected == actual;
         true <- actual.contains("z-last");

@@ -43,6 +43,8 @@ verify(root: String, compiler: String): Bool ->
         Ok(_) <- Directory.create_all(root + "/db/migrations");
         Ok(_) <- Directory.create_all(root + "/src");
         Ok(_) <- File.write_text(root + "/terlan.toml", "[package]\nname = \"adapter_probe\"\nversion = \"0.1.0\"\n[build]\nsource_roots = [\"src\"]\nartifact = \"library\"\n");
+        true <- command(compiler, root, ["migrate", "--database-url", url], 1, "error[db.migration.adapter_missing]");
+        true <- command(compiler, root, ["snapshot", "--database-url", url], 1, "terlan-migrations init --adapter postgres.Commands");
         Ok(_) <- File.write_text(root + "/scripts/Migrate.terls", source);
         true <- command(compiler, root, ["migrate", "--database-url", url], 0, "application adapter invoked");
         true <- command(compiler, root, ["status", "--database-url", url], 0, "application adapter invoked");

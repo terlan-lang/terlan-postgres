@@ -1,0 +1,160 @@
+{
+  "schema": "terlan.db-schema-snapshot.v1",
+  "databaseProduct": "PostgreSQL",
+  "migrationSnapshotId": "sha256:0f01fae37bcce98c05b07347d2b02459f357c882cddf3a447e64996a0bd316e0",
+  "schemaFingerprint": "sha256:5a0cc761dde00dc4f5ea3669649a93203a21895a7fc99cfbc4b1fdd7269cd1cf",
+  "relations": [
+    {
+      "schema": "public",
+      "name": "snapshot_names",
+      "kind": "VIEW",
+      "columns": [
+        {
+          "name": "name",
+          "ordinal": 1,
+          "dataType": "text",
+          "userTypeSchema": "pg_catalog",
+          "userTypeName": "text",
+          "nullable": true,
+          "default": null,
+          "identity": false,
+          "identityGeneration": null,
+          "generated": false,
+          "generationExpression": null
+        }
+      ],
+      "constraints": [],
+      "indexes": []
+    },
+    {
+      "schema": "public",
+      "name": "snapshot_probe",
+      "kind": "BASE TABLE",
+      "columns": [
+        {
+          "name": "id",
+          "ordinal": 1,
+          "dataType": "bigint",
+          "userTypeSchema": "pg_catalog",
+          "userTypeName": "int8",
+          "nullable": false,
+          "default": null,
+          "identity": true,
+          "identityGeneration": "ALWAYS",
+          "generated": false,
+          "generationExpression": null
+        },
+        {
+          "name": "name",
+          "ordinal": 2,
+          "dataType": "text",
+          "userTypeSchema": "pg_catalog",
+          "userTypeName": "text",
+          "nullable": false,
+          "default": "'new'::text",
+          "identity": false,
+          "identityGeneration": null,
+          "generated": false,
+          "generationExpression": null
+        },
+        {
+          "name": "rank",
+          "ordinal": 3,
+          "dataType": "USER-DEFINED",
+          "userTypeSchema": "public",
+          "userTypeName": "priority",
+          "nullable": true,
+          "default": null,
+          "identity": false,
+          "identityGeneration": null,
+          "generated": false,
+          "generationExpression": null
+        },
+        {
+          "name": "size",
+          "ordinal": 4,
+          "dataType": "integer",
+          "userTypeSchema": "pg_catalog",
+          "userTypeName": "int4",
+          "nullable": true,
+          "default": null,
+          "identity": false,
+          "identityGeneration": null,
+          "generated": true,
+          "generationExpression": "length(name)"
+        }
+      ],
+      "constraints": [
+        {
+          "name": "snapshot_probe_id_not_null",
+          "kind": "n",
+          "definition": "NOT NULL id"
+        },
+        {
+          "name": "snapshot_probe_name_check",
+          "kind": "c",
+          "definition": "CHECK (length(name) > 0)"
+        },
+        {
+          "name": "snapshot_probe_name_not_null",
+          "kind": "n",
+          "definition": "NOT NULL name"
+        },
+        {
+          "name": "snapshot_probe_pkey",
+          "kind": "p",
+          "definition": "PRIMARY KEY (id)"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "snapshot_name",
+          "definition": "CREATE INDEX snapshot_name ON public.snapshot_probe USING btree (name)"
+        },
+        {
+          "name": "snapshot_probe_pkey",
+          "definition": "CREATE UNIQUE INDEX snapshot_probe_pkey ON public.snapshot_probe USING btree (id)"
+        }
+      ]
+    },
+    {
+      "schema": "snapshot_extra",
+      "name": "referenced",
+      "kind": "BASE TABLE",
+      "columns": [
+        {
+          "name": "id",
+          "ordinal": 1,
+          "dataType": "bigint",
+          "userTypeSchema": "pg_catalog",
+          "userTypeName": "int8",
+          "nullable": true,
+          "default": null,
+          "identity": false,
+          "identityGeneration": null,
+          "generated": false,
+          "generationExpression": null
+        }
+      ],
+      "constraints": [
+        {
+          "name": "referenced_id_fkey",
+          "kind": "f",
+          "definition": "FOREIGN KEY (id) REFERENCES snapshot_probe(id)"
+        }
+      ],
+      "indexes": []
+    }
+  ],
+  "enums": [
+    {
+      "schema": "public",
+      "name": "priority",
+      "labels": [
+        "z-last",
+        "a-first",
+        "middle"
+      ]
+    }
+  ]
+}

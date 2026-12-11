@@ -14,6 +14,11 @@ with `terlan-migrations new NAME`, set the database URL, and use `terlc db` or r
 the script directly. Application-specific scripts can still call `Migrations`
 functions themselves.
 
+Live `terlc db` commands require the application runner. A missing script fails
+with `db.migration.adapter_missing` before dependency startup or a database
+connection. Offline migration creation, validation, and status remain available
+without a runner.
+
 `terlc run tests/InitAdapter.terls`, with `TERLC` and `TERLAN_MIGRATIONS` set,
 checks the initializer with an independent non-web command module, including
 invalid arguments and preservation of an existing application script.
@@ -30,6 +35,11 @@ the generated entry point and compiler compatibility commands.
 The package acquires the transaction advisory lock shared with `terlc db`, creates the existing `terlan_schema_migrations` history table when needed, and reads history under the lock. It passes that history to the database-independent planner over standard input. Pending SQL batches and their parameterized history inserts execute in one transaction. Any failure rolls back all pending migrations in that call. A competing migration receives a lock-conflict error. Already applied migrations retain their original checksums.
 
 Migration SQL is trusted application code. The complete batch goes to PostgreSQL, preserving dollar-quoted function bodies and semicolons within strings. Migration files must leave transaction control to the adapter.
+
+Batches can contain query statements; their result rows are discarded. On an
+error, the driver drains the result stream before rollback or connection reuse
+and preserves the original database error. The migration regression covers
+query results at both ends of a batch and recovery after a failed statement.
 
 `Migrations.rebuild_development(url, directory, planner, development, confirmed)` drops and recreates the public schema, then reapplies every local migration. Both flags must be true. The adapter validates the URL before connecting and admits only explicit loopback hosts. It rejects protected transport, connection-routing query overrides, and ambient libpq service, host-address, or TLS overrides. The reset and migration writes share one locked transaction, so a failed rebuild restores the old schema and data. This operation is intended for disposable development databases.
 
@@ -53,9 +63,9 @@ action. This replaces the development/confirmation arguments for that action.
 The compiler resolves relative output paths before entering the project root.
 
 Run `terlc run tests/SnapshotTool.terls` with `TERLAN_MIGRATIONS` set for offline
-protocol tests. Run `terlc run tests/Snapshots.terls` with `TERLC`,
-`TERLAN_MIGRATIONS`, and a disposable `TERLAN_DATABASE_URL` for catalog coverage,
-byte compatibility with legacy snapshots, lock contention, and drift checks.
+protocol tests. Run `terlc run tests/Snapshots.terls` with `TERLAN_MIGRATIONS`
+and a disposable `TERLAN_DATABASE_URL` for catalog coverage, comparison with
+the saved legacy snapshot fixture, lock contention, and drift checks.
 
 ## Offline SQL verification
 
