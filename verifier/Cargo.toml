@@ -1,0 +1,11 @@
+[package]
+name = "terlan-postgres-verify"
+version = "0.1.0-dev"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+sqlparser = { version = "=0.63.0", features = ["visitor"] }
