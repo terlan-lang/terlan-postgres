@@ -1,0 +1,66 @@
+#!/usr/bin/env -S terlc run
+import std.collections.List.
+import std.core.Option.Some.
+import std.core.Result.{Err, Ok}.
+import std.core.String.
+import std.data.Json.
+import std.io.{Directory, File}.
+import std.io.Console.{eprintln, println}.
+import std.system.{Environment, Process}.
+
+command(compiler: String, root: String, args: List[String], expected: Int, marker: String): Bool ->
+    case Process.command(compiler).with_arguments(["db" | args])
+        .with_environment([Process.environment_entry("TERLAN_MIGRATIONS", "tools/planner")])
+        .with_working_directory(root).with_timeout_ms(180_000).run() {
+        Err(reason) -> let _printed = eprintln(reason.message); false;
+        Ok(output) -> if {
+            output.status == expected and (output.stdout + output.stderr).contains(marker)
+                and not output.stderr.contains("terlc db status failed to read") -> true;
+            _ -> let _printed = eprintln("Delegation check failed: " + output.stdout + output.stderr); false
+        }
+    }.
+
+verify(root: String, compiler: String): Bool ->
+    let url = "postgres://127.0.0.1:1/delegation_probe";
+    let source = "import std.core.Option.Some.\nimport std.system.{Arguments, Environment}.\n"
+        + "import std.io.Console.println.\n"
+        + "println(\"adapter started\");\n"
+        + "assert(Environment.get(\"TERLAN_DATABASE_URL\") == Some(\"" + url + "\"));\n"
+        + "println(\"URL forwarded\");\n"
+        + "assert(Arguments.get(1) == Some(" + Json.quote_string(root + "/db/migrations") + "));\n"
+        + "println(\"directory forwarded\");\n"
+        + "assert(Environment.get(\"TERLAN_MIGRATIONS\") == Some(" + Json.quote_string(root + "/tools/planner") + "));\n"
+        + "println(\"planner forwarded\");\n"
+        + "assert(case Arguments.get(0) {\n"
+        + " Some(\"apply\") -> Arguments.get(2) == Some(\"false\") and Arguments.get(3) == Some(\"false\");\n"
+        + " Some(\"status\") -> Arguments.get(2) == Some(\"false\") and Arguments.get(3) == Some(\"false\");\n"
+        + " Some(\"snapshot\") -> Arguments.get(2) == Some(" + Json.quote_string(root + "/snapshots/probe.json") + ") and Arguments.get(3) == Some(\"true\");\n"
+        + " Some(\"rebuild\") -> Arguments.get(2) == Some(\"true\") and Arguments.get(3) == Some(\"true\");\n"
+        + " _ -> false\n});\n"
+        + "println(\"application adapter invoked\").\n";
+    when {
+        Ok(_) <- Directory.create_all(root + "/scripts");
+        Ok(_) <- Directory.create_all(root + "/db/migrations");
+        Ok(_) <- Directory.create_all(root + "/src");
+        Ok(_) <- File.write_text(root + "/terlan.toml", "[package]\nname = \"adapter_probe\"\nversion = \"0.1.0\"\n[build]\nsource_roots = [\"src\"]\nartifact = \"library\"\n");
+        Ok(_) <- File.write_text(root + "/scripts/Migrate.terls", source);
+        true <- command(compiler, root, ["migrate", "--database-url", url], 0, "application adapter invoked");
+        true <- command(compiler, root, ["status", "--database-url", url], 0, "application adapter invoked");
+        true <- command(compiler, root, ["snapshot", "--database-url", url, "--check", "--output", "snapshots/probe.json"], 0, "application adapter invoked");
+        true <- command(compiler, root, ["rebuild", "--database-url", url, "--dev"], 2, "requires --confirm");
+        true <- command(compiler, root, ["rebuild", "--database-url", url, "--dev", "--confirm"], 0, "application adapter invoked");
+        Ok(_) <- File.write_text(root + "/scripts/Migrate.terls", "import std.io.Console.println.\nprintln(\"adapter refusal\");\nassert(false).\n")
+    } else { _ -> false };
+    command(compiler, root, ["migrate", "--database-url", url], 1, "error[pure_native_failure]").
+
+run(): Bool ->
+    when {
+        Some(compiler) <- Environment.get("TERLC");
+        Ok(root) <- Directory.create_temporary("nonweb-migration-adapter")
+    } else { _ -> false };
+    let passed = verify(root, compiler);
+    let removed = Directory.remove_all(root);
+    passed and removed == Ok(Unit).
+
+assert(run());
+println("Non-web compiler migration delegation verified").

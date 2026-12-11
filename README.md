@@ -26,6 +26,11 @@ stdin. The tool rejects pending or mismatched migrations, computes the existing
 version-one fingerprints, and writes or checks the requested file. A failed
 check leaves the file unchanged.
 
+For the compiler's `snapshot` action, `scripts/Migrate.terls` receives the
+absolute migration directory, absolute output path, and check flag after the
+action. This replaces the development/confirmation arguments for that action.
+The compiler resolves relative output paths before entering the project root.
+
 Run `terlc run tests/SnapshotTool.terls` with `TERLAN_MIGRATIONS` set for offline
 protocol tests. Run `terlc run tests/Snapshots.terls` with `TERLC`,
 `TERLAN_MIGRATIONS`, and a disposable `TERLAN_DATABASE_URL` for catalog coverage,
