@@ -69,6 +69,25 @@ verify(directory: String): Bool ->
     } else { _ -> false };
     changed.message.contains("error[db.migration.checksum_mismatch]")
         and count_is(pool, "SELECT count(*) AS n FROM migration_probe", 3)
+        and count_is(pool, "SELECT count(*) AS n FROM terlan_schema_migrations", 3)
+        and rebuild(pool, url, directory, planner).
+
+rebuild(pool: Pool, url: String, directory: String, planner: String): Bool ->
+    when {
+        Err(_) <- Migrations.rebuild_development(url, directory, planner, false, true);
+        Err(_) <- Migrations.rebuild_development(url, directory, planner, true, false);
+        true <- count_is(pool, "SELECT count(*) AS n FROM migration_probe", 3);
+        Err(_) <- Migrations.rebuild_development(url, directory, planner, true, true);
+        true <- count_is(pool, "SELECT count(*) AS n FROM migration_probe", 3);
+        true <- count_is(pool, "SELECT count(*) AS n FROM terlan_schema_migrations", 3);
+        Ok(_) <- File.write_text(directory + "/20261211000000_create_probe.sql",
+            "-- +terlan Up\nCREATE TABLE migration_probe (value text NOT NULL);\n"
+            + "INSERT INTO migration_probe VALUES ('fresh rebuild');\n");
+        true <- applied(Migrations.rebuild_development(url, directory, planner, true, true), 3)
+    } else { _ -> false };
+    count_is(pool, "SELECT count(*) AS n FROM migration_probe", 3)
+        and count_is(pool, "SELECT count(*) AS n FROM migration_probe WHERE value = 'fresh rebuild'", 1)
+        and count_is(pool, "SELECT count(*) AS n FROM migration_probe WHERE value = 'semi;colon'", 0)
         and count_is(pool, "SELECT count(*) AS n FROM terlan_schema_migrations", 3).
 
 run(): Bool ->
@@ -81,4 +100,4 @@ run(): Bool ->
     }.
 
 assert(run());
-println("PostgreSQL package migrations verified replay, batch rollback, locking, and checksum rejection").
+println("PostgreSQL package migrations verified replay, rollback, locking, checksums, and guarded rebuilds").

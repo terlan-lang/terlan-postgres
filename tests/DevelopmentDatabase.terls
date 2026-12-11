@@ -1,0 +1,40 @@
+#!/usr/bin/env -S terlc run
+import postgres.DevelopmentDatabase.
+import std.collections.List.
+import std.core.Result.{Err, Ok}.
+import std.system.Arguments.
+
+denied(url: String, development: Bool, confirmed: Bool): Bool ->
+    case DevelopmentDatabase.validate(url, development, confirmed) {
+        Err(_) -> true;
+        _ -> false
+    }.
+
+rejected(urls: List[String]): Bool ->
+    case urls { [] -> true; [url | rest] -> denied(url, true, true) and rejected(rest) }.
+
+run(): Bool ->
+    if {
+        Arguments.count() > 0 -> denied("postgres://localhost/development", true, true);
+        _ ->
+            let url = "postgres://localhost/development";
+            DevelopmentDatabase.validate(url, true, true) == Ok(Unit)
+                and DevelopmentDatabase.validate("postgresql://user:secret@[::1]:5432/development?connect_timeout=2", true, true) == Ok(Unit)
+                and denied(url, false, true)
+                and denied(url, true, false)
+                and rejected([
+                    "postgres://remote.example/development",
+                    "postgres://localhost/",
+                    "https://localhost/development",
+                    "postgres://localhost@remote.example/development",
+                    "postgres://localhost/development?sslmode=verify-full",
+                    "postgres://localhost/development?SSLMODE=require",
+                    "postgres://localhost/development?sslmode=disable&sslmode=require",
+                    "postgres://localhost/development?sslcert=certificate",
+                    "postgres://localhost/development?%68ostaddr=192.0.2.1",
+                    "postgres://localhost/development?host=remote.example",
+                    "postgres://localhost/development?service=production"
+                ])
+    }.
+
+assert(run()).

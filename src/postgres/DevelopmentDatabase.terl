@@ -1,0 +1,58 @@
+module postgres.DevelopmentDatabase.
+
+import std.collections.List.
+import std.core.Option.{None, Some}.
+import std.core.Result.{Err, Ok}.
+import std.core.{Error, Result, String}.
+import std.net.Uri.
+import std.system.Environment.
+
+type DevelopmentRequired.
+type ConfirmationRequired.
+type UnsafeTarget.
+
+/** Checks the exact URL used for a destructive connection before opening it. */
+pub validate(url: String, development: Bool, confirmed: Bool): Result[Unit, Error] ->
+    if {
+        not development -> Err(Error(DevelopmentRequired, "Database rebuild requires development mode"));
+        not confirmed -> Err(Error(ConfirmationRequired, "Database rebuild requires explicit confirmation"));
+        _ -> validate_url(url)
+    }.
+
+validate_url(url: String): Result[Unit, Error] ->
+    when {
+        Ok(uri) <- Uri.parse(url);
+        true <- uri.scheme() == "postgres" or uri.scheme() == "postgresql";
+        Some(host) <- uri.host();
+        true <- host == "localhost" or host == "127.0.0.1" or host == "::1" or host == "[::1]";
+        true <- uri.path() != "" and uri.path() != "/";
+        true <- safe_query(case uri.query() { None -> []; Some(query) -> Uri.query_pairs(query) });
+        true <- clear_environment(["PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE", "PGSSLMODE",
+            "PGSSLCERT", "PGSSLKEY", "PGSSLROOTCERT", "PGSSLCRL", "PGSSLCRLDIR"])
+    } else { _ -> Err(Error(UnsafeTarget, "Database rebuild requires an explicit loopback target without connection overrides or protected transport")) };
+    Ok(Unit).
+
+safe_query(pairs: List[{String, String}]): Bool ->
+    case pairs {
+        [] -> true;
+        [{key, value} | rest] ->
+            let name = key.lowercase();
+            let setting = value.lowercase();
+            let override = name == "host" or name == "hostaddr" or name == "port"
+                or name == "dbname" or name == "service" or name == "servicefile";
+            let certificate = name == "sslcert" or name == "sslkey" or name == "sslrootcert"
+                or name == "sslcrl" or name == "sslcrldir";
+            let protected = (name == "sslmode" and (setting == "require" or setting == "verify-ca" or setting == "verify-full"))
+                or ((name == "ssl" or name == "tls") and (setting == "1" or setting == "true" or setting == "require"));
+            not override and not certificate and not protected and safe_query(rest)
+    }.
+
+clear_environment(keys: List[String]): Bool ->
+    case keys {
+        [] -> true;
+        [key | rest] -> case Environment.get(key) {
+            None -> clear_environment(rest);
+            Some("") -> clear_environment(rest);
+            _ -> false
+        }
+    }.

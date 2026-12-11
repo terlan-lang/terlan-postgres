@@ -1,13 +1,15 @@
 module postgres.Migrations.
 
-import postgres.Driver.Pool.
+import postgres.Driver.{Pool, connect}.
 import std.collections.List.
 import std.core.Option.{None, Some}.
 import std.core.Result.{Err, Ok}.
 import std.core.{Error, Result}.
+import std.core.String.
 import std.data.Json.
 import std.db.Postgres.{Connection, Row, batch_execute, execute, query, query_one, transaction}.
 import std.system.Process.
+import postgres.DevelopmentDatabase.
 
 type MigrationFailed.
 type MigrationLockConflict.
@@ -20,6 +22,22 @@ pub apply(pool: Pool, directory: String, planner: String): Result[Int, Error] ->
 /** Reads current database history and compares it with local migration files. */
 pub status(pool: Pool, directory: String, planner: String): Result[String, Error] ->
     transaction[String](pool, (connection) -> status_locked(connection, directory, planner)).
+
+/** Resets the public schema and reapplies migrations on an explicitly confirmed local target. */
+pub rebuild_development(url: String, directory: String, planner: String,
+    development: Bool, confirmed: Bool): Result[Int, Error] ->
+    when {
+        Ok(_) <- DevelopmentDatabase.validate(url, development, confirmed);
+        Ok(pool) <- connect(url)
+    } else { Err(reason) -> Err(reason) };
+    transaction[Int](pool, (connection) -> rebuild_locked(connection, directory, planner)).
+
+rebuild_locked(connection: Connection, directory: String, planner: String): Result[Int, Error] ->
+    when {
+        Ok(_) <- acquire(connection);
+        Ok(_) <- batch_execute(connection, "DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;")
+    } else { Err(reason) -> Err(reason) };
+    apply_current_history(connection, directory, planner).
 
 acquire(connection: Connection): Result[Unit, Error] ->
     case query_one(connection,
@@ -75,8 +93,11 @@ status_locked(connection: Connection, directory: String, planner: String): Resul
     invoke(planner, "status", directory, applied).
 
 apply_locked(connection: Connection, directory: String, planner: String): Result[Int, Error] ->
+    when { Ok(_) <- acquire(connection) } else { Err(reason) -> Err(reason) };
+    apply_current_history(connection, directory, planner).
+
+apply_current_history(connection: Connection, directory: String, planner: String): Result[Int, Error] ->
     when {
-        Ok(_) <- acquire(connection);
         Ok(applied) <- history(connection);
         Ok(source) <- invoke(planner, "plan", directory, applied)
     } else { Err(reason) -> Err(reason) };

@@ -10,7 +10,11 @@ The package acquires the transaction advisory lock shared with `terlc db`, creat
 
 Migration SQL is trusted application code. The complete batch goes to PostgreSQL, preserving dollar-quoted function bodies and semicolons within strings. Migration files must leave transaction control to the adapter.
 
-Run `terlc run tests/Migrations.terls` from this repository with `TERLAN_DATABASE_URL` pointing to an empty disposable database and `TERLAN_MIGRATIONS` pointing to the planner. The test creates a probe table and migration history, exercises rollback and replay, and leaves its database data for inspection.
+`Migrations.rebuild_development(url, directory, planner, development, confirmed)` drops and recreates the public schema, then reapplies every local migration. Both flags must be true. The adapter validates the URL before connecting and admits only explicit loopback hosts. It rejects protected transport, connection-routing query overrides, and ambient libpq service, host-address, or TLS overrides. The reset and migration writes share one locked transaction, so a failed rebuild restores the old schema and data. This operation is intended for disposable development databases.
+
+`terlc run tests/DevelopmentDatabase.terls` checks these guards without connecting. To check environment overrides, run the script with `-- --environment-override` and either `PGHOSTADDR` or `PGSERVICE` set.
+
+Run `terlc run tests/Migrations.terls` from this repository with `TERLAN_DATABASE_URL` pointing to an empty disposable database and `TERLAN_MIGRATIONS` pointing to the planner. The test creates a probe table and migration history, exercises rollback, replay, and guarded rebuilds, and leaves its database data for inspection.
 
 ## Offline SQL verification
 
