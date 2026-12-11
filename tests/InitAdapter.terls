@@ -1,0 +1,54 @@
+#!/usr/bin/env -S terlc run
+import std.collections.List.
+import std.core.Option.Some.
+import std.core.Result.{Err, Ok}.
+import std.core.String.
+import std.io.{Directory, File}.
+import std.io.Console.{eprintln, println}.
+import std.system.{Environment, Process}.
+
+command(tool: String, args: List[String], cwd: String, status: Int, marker: String): Bool ->
+    case Process.command(tool).with_arguments(args).with_working_directory(cwd)
+        .with_timeout_ms(180_000).run() {
+        Err(reason) -> let _printed = eprintln(reason.message); false;
+        Ok(result) -> if {
+            result.status == status and (result.stdout + result.stderr).contains(marker) -> true;
+            _ -> let _printed = eprintln("Adapter initialization failed: " + result.stdout + result.stderr); false
+        }
+    }.
+
+verify(root: String, tool: String, compiler: String): Bool ->
+    when {
+        true <- command(tool, ["init", root, "--adapter", "command_fixture.Commands"], root, 1, "terlan.toml");
+        Ok(_) <- Directory.create_all(root + "/src/command_fixture");
+        Ok(_) <- File.write_text(root + "/terlan.toml",
+            "[package]\nname = \"command_fixture\"\nversion = \"0.1.0\"\n[build]\nsource_roots = [\"src\"]\nartifact = \"library\"\n");
+        Ok(_) <- File.write_text(root + "/src/command_fixture/Commands.terl",
+            "module command_fixture.Commands.\nimport std.system.Arguments.\nimport std.core.Option.Some.\n"
+            + "pub run(): Bool -> Arguments.get(0) == Some(\"apply\").\n");
+        true <- command(tool, ["init", "--adapter", "bad.Module.\nassert(false)"], root, 2, "module name");
+        true <- command(tool, ["init", "--adapter", "command_fixture.Commands", "--adapter", "other.Commands"], root, 2, "Usage:");
+        true <- command(tool, ["init"], root, 2, "Usage:");
+        true <- command(tool, ["init", root, "--adapter", "command_fixture.Commands"], root, 0, "created adapter script");
+        Ok(source) <- File.read_text(root + "/scripts/Migrate.terls");
+        true <- source == "#!/usr/bin/env -S terlc run\nimport command_fixture.Commands.run.\n\nassert(run()).\n";
+        true <- command(compiler, ["check", "scripts/Migrate.terls"], root, 0, "");
+        true <- command(compiler, ["run", "scripts/Migrate.terls", "--", "apply"], root, 0, "");
+        Ok(_) <- File.write_text(root + "/scripts/Migrate.terls", "// application-owned script\nUnit.\n");
+        true <- command(tool, ["init", "--adapter", "command_fixture.Commands"], root, 1, "existing scripts are preserved");
+        Ok(preserved) <- File.read_text(root + "/scripts/Migrate.terls")
+    } else { _ -> false };
+    preserved == "// application-owned script\nUnit.\n".
+
+run(): Bool ->
+    when {
+        Some(tool) <- Environment.get("TERLAN_MIGRATIONS");
+        Some(compiler) <- Environment.get("TERLC");
+        Ok(root) <- Directory.create_temporary("migration-adapter-init")
+    } else { _ -> false };
+    let passed = verify(root, tool, compiler);
+    let removed = Directory.remove_all(root);
+    passed and removed == Ok(Unit).
+
+assert(run());
+println("Adapter initializer verified a non-web runner, strict arguments, and preservation of application scripts").

@@ -1,0 +1,62 @@
+#!/usr/bin/env -S terlc run
+import std.collections.List.
+import std.core.Option.Some.
+import std.core.Result.{Err, Ok}.
+import std.core.String.
+import std.io.{Directory, File}.
+import std.io.Console.{eprintln, println}.
+import std.system.{Environment, Process}.
+
+command(tool: String, args: List[String], root: String, status: Int, marker: String): Bool ->
+    case Process.command(tool).with_arguments(args).with_working_directory(root)
+        .with_timeout_ms(180_000).run() {
+        Err(reason) -> let _printed = eprintln(reason.message); false;
+        Ok(output) -> if {
+            output.status == status and (output.stdout + output.stderr).contains(marker) -> true;
+            _ -> let _printed = eprintln("Initialized adapter failed: " + output.stdout + output.stderr); false
+        }
+    }.
+
+verify(root: String): Bool ->
+    when {
+        Some(compiler) <- Environment.get("TERLC");
+        Some(tool) <- Environment.get("TERLAN_MIGRATIONS");
+        Some(revision) <- Environment.get("TERLAN_POSTGRES_REV");
+        Ok(_) <- Directory.create_all(root + "/src/nonweb_probe");
+        Ok(_) <- File.write_text(root + "/src/nonweb_probe/Probe.terl",
+            "module nonweb_probe.Probe.\npub name(): String -> \"non-web\".\n");
+        Ok(_) <- Directory.create_all(root + "/db/migrations");
+        Ok(_) <- File.write_text(root + "/terlan.toml",
+            "[package]\nname = \"nonweb_probe\"\nversion = \"0.1.0\"\n"
+            + "[build]\nsource_roots = [\"src\"]\nartifact = \"library\"\n"
+            + "[dependencies]\nterlan-postgres = { git = \"https://github.com/terlan-lang/terlan-postgres.git\", rev = \"" + revision + "\" }\n");
+        Ok(_) <- File.write_text(root + "/db/migrations/20261212000000_create_probe.sql",
+            "-- +terlan Up\nCREATE TABLE initialized_probe (id bigint PRIMARY KEY, label text NOT NULL);\n"
+            + "INSERT INTO initialized_probe VALUES (1, 'package command');\n");
+        true <- command(compiler, ["package", "fetch"], root, 0, "resolved 1 immutable Git package");
+        true <- command(tool, ["init", "--adapter", "postgres.Commands"], root, 0, "created adapter script");
+        true <- command(compiler, ["check", "scripts/Migrate.terls"], root, 0, "");
+        true <- command(compiler, ["db", "migrate"], root, 0, "applied 1 migration file(s)");
+        true <- command(compiler, ["db", "migrate"], root, 0, "applied 0 migration file(s)");
+        true <- command(compiler, ["db", "status"], root, 0, "0 pending, 1 applied");
+        true <- command(compiler, ["db", "snapshot"], root, 0, "wrote schema snapshot");
+        true <- command(compiler, ["db", "snapshot", "--check"], root, 0, "validated schema snapshot");
+        Ok(before) <- File.read_text(root + "/db/schema.snapshot.json");
+        true <- command(compiler, ["db", "reset", "--dev"], root, 2, "requires --confirm");
+        true <- command(compiler, ["db", "rebuild", "--dev", "--confirm"], root, 0, "applied 1 migration file(s)");
+        true <- command(compiler, ["db", "snapshot", "--check"], root, 0, "validated schema snapshot");
+        Ok(rebuilt_snapshot) <- File.read_text(root + "/db/schema.snapshot.json")
+    } else { _ -> false };
+    before == rebuilt_snapshot and before.contains("initialized_probe").
+
+run(): Bool ->
+    case Directory.create_temporary("initialized-postgres-commands") {
+        Err(_) -> false;
+        Ok(root) ->
+            let passed = verify(root);
+            let removed = Directory.remove_all(root);
+            passed and removed == Ok(Unit)
+    }.
+
+assert(run());
+println("Initialized non-web PostgreSQL project verified apply, replay, status, snapshots, and guarded rebuild").

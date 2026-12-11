@@ -18,6 +18,13 @@ functions themselves.
 checks the initializer with an independent non-web command module, including
 invalid arguments and preservation of an existing application script.
 
+`tests/InitializedCommands.terls` exercises an initialized non-web library
+against a disposable PostgreSQL database. Set `TERLC`, `TERLAN_MIGRATIONS`,
+`TERLAN_DATABASE_URL`, and `TERLAN_POSTGRES_REV` to the immutable package revision
+under test. That revision must be fetchable or present in `TERLAN_PACKAGE_CACHE_DIR`.
+The script verifies apply, replay, status, snapshots, and guarded rebuilds using
+the generated entry point and compiler compatibility commands.
+
 `postgres.Migrations.apply(pool, directory, planner)` returns the number of newly applied migrations. `Migrations.status(pool, directory, planner)` returns the shared tool's status report. `planner` is the path to the `terlan-migrations` executable. These operations require the runtime's `Postgres.batch_execute` operation.
 
 The package acquires the transaction advisory lock shared with `terlc db`, creates the existing `terlan_schema_migrations` history table when needed, and reads history under the lock. It passes that history to the database-independent planner over standard input. Pending SQL batches and their parameterized history inserts execute in one transaction. Any failure rolls back all pending migrations in that call. A competing migration receives a lock-conflict error. Already applied migrations retain their original checksums.
