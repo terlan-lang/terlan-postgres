@@ -29,3 +29,17 @@ pub extern "C" fn sql_verify(count: u32) -> u64 {
         }
     })
 }
+
+/// JSON analysis is an additive capability of the v1 module. The return buffer
+/// contains either {"ok": <analysis>} or {"error": <diagnostic>}.
+#[no_mangle]
+pub extern "C" fn sql_analyze() -> u64 {
+    BUFFER.with_borrow_mut(|bytes| {
+        let response = match crate::analyze_request(bytes) {
+            Ok(result) => format!("{{\"ok\":{result}}}"),
+            Err(error) => serde_json::json!({"error": error}).to_string(),
+        };
+        *bytes = response.into_bytes();
+        ((bytes.as_ptr() as u64) << 32) | bytes.len() as u64
+    })
+}

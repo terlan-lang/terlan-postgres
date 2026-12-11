@@ -8,8 +8,9 @@ fn main() -> ExitCode {
         [count] => count.parse::<usize>().ok(),
         _ => None,
     };
-    let Some(count) = count else {
-        eprintln!("usage: terlan-postgres-verify <parameter-count> < bound-query.sql");
+    let analyze = args.as_slice() == ["--analyze"];
+    if count.is_none() && !analyze {
+        eprintln!("usage: terlan-postgres-verify <parameter-count> < bound-query.sql, or --analyze < request.json");
         return ExitCode::from(2);
     };
     let mut sql = String::new();
@@ -17,7 +18,12 @@ fn main() -> ExitCode {
         eprintln!("cannot read SQL: {error}");
         return ExitCode::FAILURE;
     }
-    match verify(&sql, count) {
+    let result = if analyze {
+        terlan_postgres_verify::analyze_request(sql.as_bytes()).map(|result| println!("{result}"))
+    } else {
+        verify(&sql, count.expect("validated count"))
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");

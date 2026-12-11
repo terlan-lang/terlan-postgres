@@ -1,4 +1,10 @@
-use sqlparser::ast::{Value, ValueWithSpan, Visit, Visitor};
+mod analysis;
+mod classification;
+mod database;
+mod projection;
+pub use analysis::analyze_request;
+
+use sqlparser::ast::{Statement, Value, ValueWithSpan, Visit, Visitor};
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
 use std::collections::BTreeSet;
@@ -33,7 +39,11 @@ impl Visitor for ParameterSlots {
 }
 
 pub fn verify(sql: &str, parameter_count: usize) -> Result<(), String> {
-    let statements =
+    checked_statement(sql, parameter_count).map(|_| ())
+}
+
+fn checked_statement(sql: &str, parameter_count: usize) -> Result<Statement, String> {
+    let mut statements =
         Parser::parse_sql(&PostgreSqlDialect {}, sql).map_err(|err| err.to_string())?;
     let [statement] = statements.as_slice() else {
         return Err(format!(
@@ -56,7 +66,7 @@ pub fn verify(sql: &str, parameter_count: usize) -> Result<(), String> {
             "bound parameter ${missing} is missing from the statement"
         ));
     }
-    Ok(())
+    Ok(statements.remove(0))
 }
 
 #[cfg(test)]

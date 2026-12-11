@@ -22,3 +22,11 @@ To refresh the shipped Wasm module after editing the verifier, build from the re
 cargo build --locked --release --lib --manifest-path verifier/Cargo.toml --target wasm32-unknown-unknown
 cp verifier/target/wasm32-unknown-unknown/release/terlan_postgres_verify.wasm sql-verifier-v1.wasm
 ```
+
+The same module exports `sql_analyze` for compilers that send typed slots. Its input contains bound SQL, the ordered Terlan scalar types, and an optional verified catalog snapshot. The response supplies the operation, transaction requirement, cardinality, and projected fields. For simple single-table selects, the snapshot also supplies column types and nullability. Run the same analysis from the package root with the standalone executable.
+
+```sh
+verifier/target/debug/terlan-postgres-verify --analyze <<'JSON'
+{"sql":"SELECT id FROM users WHERE active = $1 LIMIT 1","parameters":["Bool"]}
+JSON
+```
