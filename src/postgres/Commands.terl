@@ -1,0 +1,46 @@
+module postgres.Commands.
+import postgres.Driver.connect.
+import postgres.Migrations.
+import std.core.Option.Some.
+import std.core.Result.{Err, Ok}.
+import std.core.Int.
+import std.core.{Error, Result}.
+import std.io.Console.{eprintln, println}.
+import std.system.{Arguments, Environment}.
+
+applied(result: Result[Int, Error]): Bool ->
+    case result {
+        Ok(count) -> let _printed = println("applied " + count.to_string() + " migration file(s)"); true;
+        Err(reason) -> let _printed = eprintln(reason.message); false
+    }.
+
+/** Runs the application migration command protocol using this package. */
+pub run(): Bool ->
+    when {
+        Some(action) <- Arguments.get(0);
+        Some(directory) <- Arguments.get(1);
+        Some(url) <- Environment.get("TERLAN_DATABASE_URL");
+        Some(planner) <- Environment.get("TERLAN_MIGRATIONS")
+    } else { _ -> let _printed = eprintln("Supply an action and migration directory, and set TERLAN_DATABASE_URL and TERLAN_MIGRATIONS"); false };
+    if {
+        action == "rebuild" or action == "reset" ->
+            applied(Migrations.rebuild_development(url, directory, planner,
+                Arguments.get(2) == Some("true"), Arguments.get(3) == Some("true")));
+        _ -> case connect(url) {
+            Err(reason) -> let _printed = eprintln(reason.message); false;
+            Ok(pool) -> case action {
+                "apply" -> applied(Migrations.apply(pool, directory, planner));
+                "snapshot" -> when { Some(output) <- Arguments.get(2) } else { _ -> false };
+                    case Migrations.snapshot(pool, directory, planner, output, Arguments.get(3) == Some("true")) {
+                        Ok(report) -> let _printed = println(report); true;
+                        Err(reason) -> let _printed = eprintln(reason.message); false
+                    };
+                "status" -> case Migrations.status(pool, directory, planner) {
+                    Ok(report) -> let _printed = println(report); true;
+                    Err(reason) -> let _printed = eprintln(reason.message); false
+                };
+                _ -> let _printed = eprintln("Unknown migration action"); false
+            }
+        }
+    }.
+

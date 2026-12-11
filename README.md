@@ -4,6 +4,20 @@ Import `postgres.Driver` and call `Driver.connect(url)` to obtain an actor-owned
 
 ## Migrations
 
+`postgres.Commands.run()` implements the application command protocol for
+apply, status, snapshots, and guarded development rebuilds. Turlo-generated
+applications import this runner. Non-web projects can pin and fetch this package,
+then run `terlan-migrations init --adapter postgres.Commands` from their project
+root. The initializer creates `scripts/Migrate.terls` without replacing an
+existing script or changing the project's dependencies. Create `db/migrations`
+with `terlan-migrations new NAME`, set the database URL, and use `terlc db` or run
+the script directly. Application-specific scripts can still call `Migrations`
+functions themselves.
+
+`terlc run tests/InitAdapter.terls`, with `TERLC` and `TERLAN_MIGRATIONS` set,
+checks the initializer with an independent non-web command module, including
+invalid arguments and preservation of an existing application script.
+
 `postgres.Migrations.apply(pool, directory, planner)` returns the number of newly applied migrations. `Migrations.status(pool, directory, planner)` returns the shared tool's status report. `planner` is the path to the `terlan-migrations` executable. These operations require the runtime's `Postgres.batch_execute` operation.
 
 The package acquires the transaction advisory lock shared with `terlc db`, creates the existing `terlan_schema_migrations` history table when needed, and reads history under the lock. It passes that history to the database-independent planner over standard input. Pending SQL batches and their parameterized history inserts execute in one transaction. Any failure rolls back all pending migrations in that call. A competing migration receives a lock-conflict error. Already applied migrations retain their original checksums.
