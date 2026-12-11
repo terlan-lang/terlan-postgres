@@ -1,0 +1,10 @@
+[package]
+name = "terlan-postgres"
+namespace = "postgres"
+version = "0.1.0-dev"
+license = "Apache-2.0"
+repository = "https://github.com/terlan-lang/terlan-postgres"
+
+[build]
+source_roots = ["src"]
+artifact = "library"

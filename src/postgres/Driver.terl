@@ -1,0 +1,10 @@
+module postgres.Driver.
+
+import std.core.{Error, Result}.
+import std.db.Postgres.
+
+pub type Pool = std.db.Postgres.Pool.
+
+/** Opens a pool through Terlan's actor-owned PostgreSQL worker. */
+pub connect(url: String): Result[Pool, Error] ->
+    Postgres.connect({url: url}).
