@@ -27,6 +27,7 @@ impl SqlProjectionError {
 pub(crate) fn statement_projection_fields(
     statement: &Statement,
 ) -> Result<Option<Vec<String>>, SqlProjectionError> {
+    let statement = crate::classification::outer_command(statement);
     let items = match statement {
         Statement::Query(query) => query_projection(query),
         Statement::Insert(insert) => insert.returning.as_deref(),
@@ -42,7 +43,11 @@ pub(crate) fn statement_projection_fields(
 }
 
 fn query_projection(query: &Query) -> Option<&[SelectItem]> {
-    match query.body.as_ref() {
+    let mut body = query.body.as_ref();
+    while let SetExpr::SetOperation { left, .. } = body {
+        body = left;
+    }
+    match body {
         SetExpr::Select(select) => Some(&select.projection),
         SetExpr::Query(query) => query_projection(query),
         _ => None,

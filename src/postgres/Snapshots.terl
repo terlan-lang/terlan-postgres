@@ -8,7 +8,7 @@ import std.db.Postgres.{Connection, query_one}.
 
 type SnapshotProtocol.
 
-/** Captures tables, views, columns, constraints, indexes and enums in one catalog statement.
+/** Captures relations, constraints, indexes, enums, domain bases and user casts in one catalog statement.
  * The caller owns the transaction and migration lock.
  */
 pub catalog(connection: Connection): Result[Json, Error] ->
@@ -19,7 +19,26 @@ pub catalog(connection: Connection): Result[Json, Error] ->
     }.
 
 catalog_sql(): String ->
-    "WITH catalog_relation AS (SELECT table_schema, table_name, table_type\n"
+    "WITH RECURSIVE domain_chain AS (\n"
+    + "  SELECT n.nspname AS namespace, t.typname AS name, t.typbasetype AS base, t.typnotnull AS required\n"
+    + "  FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace\n"
+    + "  WHERE t.typtype = 'd' AND n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg_%'\n"
+    + "  UNION ALL\n"
+    + "  SELECT d.namespace, d.name, t.typbasetype, d.required OR t.typnotnull\n"
+    + "  FROM domain_chain d JOIN pg_catalog.pg_type t ON t.oid = d.base WHERE t.typtype = 'd'\n"
+    + "), catalog_domain AS (\n"
+    + "  SELECT d.namespace, d.name, n.nspname AS base_schema, t.typname AS base_name, d.required\n"
+    + "  FROM domain_chain d JOIN pg_catalog.pg_type t ON t.oid = d.base\n"
+    + "  JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace WHERE t.typtype <> 'd'\n"
+    + "), catalog_cast AS (\n"
+    + "  SELECT ns.nspname AS source_schema, s.typname AS source_name,\n"
+    + "         nt.nspname AS target_schema, t.typname AS target_name, c.castmethod::text AS method\n"
+    + "  FROM pg_catalog.pg_cast c JOIN pg_catalog.pg_type s ON s.oid = c.castsource\n"
+    + "  JOIN pg_catalog.pg_type t ON t.oid = c.casttarget\n"
+    + "  JOIN pg_catalog.pg_namespace ns ON ns.oid = s.typnamespace\n"
+    + "  JOIN pg_catalog.pg_namespace nt ON nt.oid = t.typnamespace\n"
+    + "  WHERE c.oid >= 16384\n"
+    + "), catalog_relation AS (SELECT table_schema, table_name, table_type\n"
     + "FROM information_schema.tables\n"
     + "WHERE table_schema <> 'information_schema'\n"
     + "  AND table_schema NOT LIKE 'pg_%'\n"
@@ -30,15 +49,16 @@ catalog_sql(): String ->
     + "       column_name,\n"
     + "       ordinal_position::bigint AS ordinal_position,\n"
     + "       data_type,\n"
-    + "       udt_schema,\n"
-    + "       udt_name,\n"
-    + "       (is_nullable = 'YES') AS nullable,\n"
+    + "       COALESCE(d.base_schema, udt_schema) AS udt_schema,\n"
+    + "       COALESCE(d.base_name, udt_name) AS udt_name,\n"
+    + "       (is_nullable = 'YES' AND NOT COALESCE(d.required, false)) AS nullable,\n"
     + "       column_default,\n"
     + "       (is_identity = 'YES') AS identity,\n"
     + "       identity_generation,\n"
     + "       (is_generated <> 'NEVER') AS generated,\n"
     + "       generation_expression\n"
     + "FROM information_schema.columns\n"
+    + "LEFT JOIN catalog_domain d ON d.namespace = domain_schema AND d.name = domain_name\n"
     + "WHERE table_schema <> 'information_schema'\n"
     + "  AND table_schema NOT LIKE 'pg_%'\n"
     + "  AND table_name <> 'terlan_schema_migrations'\n"
@@ -99,4 +119,9 @@ catalog_sql(): String ->
     + "    SELECT type_schema, type_name, jsonb_agg(label ORDER BY label_order) AS labels\n"
     + "    FROM catalog_enum GROUP BY type_schema, type_name\n"
     + "  ) e), '[]'::jsonb)\n"
-    + ") AS catalog\n".
+    + ") || CASE WHEN EXISTS (SELECT FROM catalog_domain) OR EXISTS (SELECT FROM catalog_cast) THEN\n"
+    + "  jsonb_build_object('providerMetadata', jsonb_build_object(\n"
+    + "    'domains', COALESCE((SELECT jsonb_agg(d ORDER BY d.namespace COLLATE \"C\", d.name COLLATE \"C\") FROM catalog_domain d), '[]'::jsonb),\n"
+    + "    'casts', COALESCE((SELECT jsonb_agg(c ORDER BY c.source_schema COLLATE \"C\", c.source_name COLLATE \"C\",\n"
+    + "       c.target_schema COLLATE \"C\", c.target_name COLLATE \"C\") FROM catalog_cast c), '[]'::jsonb)))\n"
+    + "  ELSE '{}'::jsonb END AS catalog\n".

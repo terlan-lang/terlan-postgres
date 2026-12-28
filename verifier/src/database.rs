@@ -1,14 +1,30 @@
 use std::collections::HashSet;
 
 use sqlparser::ast::{
-    Expr, Ident, ObjectName, Query, Select, SelectItem, SelectItemQualifiedWildcardKind, SetExpr,
-    Statement, TableFactor,
+    Expr, Ident, ObjectName, Select, SelectItem, SelectItemQualifiedWildcardKind, Statement,
+    TableFactor, TableWithJoins,
 };
 
+use crate::analysis::ParameterType;
 use serde::{Deserialize, Serialize};
+
+mod bindings;
+mod casts;
+mod conflicts;
+mod expressions;
+mod joins;
+mod queries;
+use joins::Sources;
+mod writes;
+
+#[cfg(test)]
+#[path = "database_test.rs"]
+mod tests;
 
 #[derive(Deserialize)]
 pub(crate) struct DatabaseSchemaSnapshot {
+    #[serde(rename = "providerMetadata", default)]
+    metadata: casts::Metadata,
     relations: Vec<SchemaRelation>,
 }
 
@@ -17,6 +33,21 @@ struct SchemaRelation {
     schema: String,
     name: String,
     columns: Vec<SchemaColumn>,
+    constraints: Option<Vec<SchemaConstraint>>,
+    indexes: Option<Vec<SchemaIndex>>,
+}
+
+#[derive(Deserialize)]
+struct SchemaConstraint {
+    name: String,
+    kind: String,
+    definition: String,
+}
+
+#[derive(Deserialize)]
+struct SchemaIndex {
+    name: String,
+    definition: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -48,18 +79,36 @@ pub(crate) enum SqlDatabaseValidationError {
     UnknownRelation(String),
     UnknownColumn { relation: String, column: String },
     UnknownQualifier(String),
+    AmbiguousColumn(String),
+    DuplicateQualifier(String),
+    InvalidUsing(String),
+    InvalidSource(String),
+    InvalidBinding(String),
+    InvalidConflictTarget { relation: String, reason: String },
     DuplicateOutputName(String),
 }
 
 impl SqlDatabaseValidationError {
     pub(crate) fn message(&self) -> String {
         match self {
+            Self::InvalidConflictTarget { relation, reason } => {
+                format!("SQL ON CONFLICT on relation `{relation}` {reason}")
+            }
             Self::UnknownRelation(relation) => {
                 format!("SQL query references unknown relation `{relation}`")
             }
             Self::UnknownColumn { relation, column } => {
                 format!("SQL query references unknown column `{column}` on relation `{relation}`")
             }
+            Self::InvalidBinding(message) => message.clone(),
+            Self::AmbiguousColumn(column) => {
+                format!("SQL column reference `{column}` is ambiguous")
+            }
+            Self::DuplicateQualifier(name) => {
+                format!("SQL relation qualifier `{name}` occurs more than once")
+            }
+            Self::InvalidSource(reason) => format!("SQL {reason}"),
+            Self::InvalidUsing(reason) => format!("SQL JOIN USING {reason}"),
             Self::UnknownQualifier(qualifier) => {
                 format!("SQL query references unknown relation qualifier `{qualifier}`")
             }
@@ -70,61 +119,51 @@ impl SqlDatabaseValidationError {
     }
 }
 
-/// Resolves a simple PostgreSQL SELECT projection against a verified snapshot.
-///
-/// Complex joins, derived tables, set operations, and unaliased computed
-/// expressions deliberately return `None`: their result descriptors require a
-/// live Postgres prepare/describe boundary. A single physical relation is
-/// validated completely, including quoted identifiers, aliases, direct column
-/// references, and wildcard expansion in catalog ordinal order.
+/// Describe the outer result using the application snapshot and local query scopes.
 pub(crate) fn statement_schema_projection(
     statement: &Statement,
     snapshot: &DatabaseSchemaSnapshot,
+    parameters: &[ParameterType],
 ) -> Result<Option<Vec<SqlDatabaseProjectionColumn>>, SqlDatabaseValidationError> {
-    let Statement::Query(query) = statement else {
-        return Ok(None);
-    };
-    query_schema_projection(query, snapshot)
-}
-
-fn query_schema_projection(
-    query: &Query,
-    snapshot: &DatabaseSchemaSnapshot,
-) -> Result<Option<Vec<SqlDatabaseProjectionColumn>>, SqlDatabaseValidationError> {
-    if query.with.is_some() {
-        return Ok(None);
-    }
-    match query.body.as_ref() {
-        SetExpr::Select(select) => select_schema_projection(select, snapshot),
-        SetExpr::Query(query) => query_schema_projection(query, snapshot),
-        _ => Ok(None),
+    match statement {
+        Statement::Query(query) => queries::describe(query, snapshot, parameters),
+        _ => writes::describe(statement, snapshot, parameters),
     }
 }
 
-fn select_schema_projection(
-    select: &Select,
-    snapshot: &DatabaseSchemaSnapshot,
-) -> Result<Option<Vec<SqlDatabaseProjectionColumn>>, SqlDatabaseValidationError> {
-    let [from] = select.from.as_slice() else {
-        return Ok(None);
-    };
+fn physical_table(from: &TableWithJoins) -> Option<(&ObjectName, Option<String>)> {
     if !from.joins.is_empty() {
-        return Ok(None);
+        return None;
     }
+    physical_factor(&from.relation)
+}
+
+fn physical_factor(factor: &TableFactor) -> Option<(&ObjectName, Option<String>)> {
     let TableFactor::Table {
         name, alias, args, ..
-    } = &from.relation
+    } = factor
     else {
-        return Ok(None);
+        return None;
     };
     if args.is_some()
         || alias
             .as_ref()
             .is_some_and(|table| !table.columns.is_empty())
     {
-        return Ok(None);
+        return None;
     }
+    Some((
+        name,
+        alias
+            .as_ref()
+            .map(|alias| postgres_identifier_name(&alias.name)),
+    ))
+}
 
+fn resolve_relation<'a>(
+    name: &ObjectName,
+    snapshot: &'a DatabaseSchemaSnapshot,
+) -> Result<Option<&'a SchemaRelation>, SqlDatabaseValidationError> {
     let Some((schema, relation_name)) = relation_identity(name) else {
         return Ok(None);
     };
@@ -135,32 +174,42 @@ fn select_schema_projection(
         .ok_or_else(|| {
             SqlDatabaseValidationError::UnknownRelation(format!("{schema}.{relation_name}"))
         })?;
-    let alias = alias
-        .as_ref()
-        .map(|alias| postgres_identifier_name(&alias.name));
-    projection_fields(select, relation, alias.as_deref())
+    Ok(Some(relation))
 }
 
 fn projection_fields(
-    select: &Select,
-    relation: &SchemaRelation,
+    metadata: &casts::Metadata,
+    items: &[SelectItem],
+    select: Option<&Select>,
+    relation: Sources<'_>,
     alias: Option<&str>,
 ) -> Result<Option<Vec<SqlDatabaseProjectionColumn>>, SqlDatabaseValidationError> {
     let mut fields = Vec::new();
     let mut seen = HashSet::new();
-    for item in &select.projection {
+    for item in items {
         match item {
             SelectItem::ExprWithAliases { .. } => return Ok(None),
-            SelectItem::Wildcard(_) => append_wildcard(relation, &mut fields, &mut seen)?,
+            SelectItem::Wildcard(_) => match relation {
+                Sources::One(table) => append_wildcard(table, &mut fields, &mut seen)?,
+                Sources::Joined(_, output, _) => {
+                    for column in output {
+                        append_output(column.name.clone(), column, &mut fields, &mut seen)?;
+                    }
+                }
+            },
             SelectItem::QualifiedWildcard(qualifier, _) => {
                 let SelectItemQualifiedWildcardKind::ObjectName(qualifier) = qualifier else {
                     return Ok(None);
                 };
-                validate_qualifier(qualifier, relation, alias)?;
+                let relation = relation.qualified(qualifier, alias)?;
                 append_wildcard(relation, &mut fields, &mut seen)?;
             }
             SelectItem::UnnamedExpr(expression) => {
-                let Some(column) = direct_column(expression, relation, alias)? else {
+                if let Some(column) = casts::describe(expression, relation, alias, metadata)? {
+                    append_output(column.name.clone(), &column, &mut fields, &mut seen)?;
+                    continue;
+                }
+                let Some(column) = joins::resolve_column(expression, relation, alias)? else {
                     return Ok(None);
                 };
                 append_output(column.name.clone(), column, &mut fields, &mut seen)?;
@@ -169,15 +218,23 @@ fn projection_fields(
                 expr,
                 alias: output,
             } => {
-                let Some(column) = direct_column(expr, relation, alias)? else {
+                let name = postgres_identifier_name(output);
+                if let Some(column) = casts::describe(expr, relation, alias, metadata)? {
+                    append_output(name, &column, &mut fields, &mut seen)?;
+                    continue;
+                }
+                let computed;
+                let column = if let Some(column) = joins::resolve_column(expr, relation, alias)? {
+                    column
+                } else if let Some(result) =
+                    expressions::computed(expr, select, relation, alias, &name, fields.len() + 1)
+                {
+                    computed = result;
+                    &computed
+                } else {
                     return Ok(None);
                 };
-                append_output(
-                    postgres_identifier_name(output),
-                    column,
-                    &mut fields,
-                    &mut seen,
-                )?;
+                append_output(name, column, &mut fields, &mut seen)?;
             }
         }
     }
@@ -205,7 +262,11 @@ fn direct_column<'a>(
         .find(|item| item.name == column)
         .map(Some)
         .ok_or_else(|| SqlDatabaseValidationError::UnknownColumn {
-            relation: format!("{}.{}", relation.schema, relation.name),
+            relation: if relation.schema.is_empty() {
+                relation.name.clone()
+            } else {
+                format!("{}.{}", relation.schema, relation.name)
+            },
             column,
         })
 }

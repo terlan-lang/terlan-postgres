@@ -27,6 +27,9 @@ verify(root: String, tool: String): Bool ->
     let empty = empty_values();
     let capture = Json.encode({schema: "terlan.schema-capture.v1",
         catalog: {databaseProduct: "PostgreSQL", relations: empty, enums: empty}, history: empty}).to_string();
+    let evidence = Json.encode({schema: "terlan.schema-capture.v1",
+        catalog: {databaseProduct: "PostgreSQL", relations: empty, enums: empty,
+            providerMetadata: {domains: empty, casts: empty}}, history: empty}).to_string();
     let unsupported = Json.encode({schema: "terlan.schema-capture.v1",
         catalog: {databaseProduct: "MySQL", relations: empty, enums: empty}, history: empty}).to_string();
     let args = [directory, "--capture", "-", "--output", output];
@@ -35,6 +38,7 @@ verify(root: String, tool: String): Bool ->
         true <- command(tool, args, capture, 0, "wrote schema snapshot");
         Ok(baseline) <- File.read_text(output);
         true <- command(tool, args.concat(["--check"]), capture, 0, "validated schema snapshot");
+        true <- command(tool, args.concat(["--check"]), evidence, 1, "error[db.schema.dirty]");
         Ok(_) <- File.write_text(capture_file, capture);
         true <- command(tool, [directory, "--capture", capture_file, "--output", output, "--check"], "", 0, "validated");
         true <- command(tool, args, "{broken", 1, "error[db.snapshot.capture]");
