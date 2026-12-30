@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Run a test command against a fresh database on a private Unix socket.
+set -euo pipefail
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS PGPASSWORD
+export PATH="${PG_BINDIR:-$(pg_config --bindir)}:$PATH"
+work=$(mktemp -d /tmp/terlan-pg-test.XXXXXXXX)
+cleanup_test_cluster() {
+    if [[ -f "$work/db/postmaster.pid" ]]; then
+        pg_ctl -D "$work/db" -m immediate -w stop || return 1
+    fi
+    rm -r -- "$work"
+}
+trap cleanup_test_cluster EXIT
+export TERLAN_PG_TEST_DIR="$work"
+export PGHOST="$work" PGUSER=stock PGDATABASE=postgres PGPORT=5432
+listen="''"
+initdb -D "$work/db" --no-sync --no-locale --encoding=UTF8 -U stock --auth-local=trust --auth-host=reject >/dev/null
+# Isolated application workers may have their own /tmp. Allow only the
+# test login over loopback when a caller needs to cross that boundary.
+if [[ ${TERLAN_PG_LOOPBACK:-0} == 1 ]]; then
+    listen=127.0.0.1
+    PGPORT=$(shuf -i 49152-65535 -n 1)
+    sed -i '1i host postgres inventory_app 127.0.0.1/32 scram-sha-256' "$work/db/pg_hba.conf"
+fi
+pg_ctl -D "$work/db" -l "$work/log" -o "-h $listen -k $work -p $PGPORT" -w start || { cat "$work/log"; exit 1; }
+"$@" || { status=$?; tail -30 "$work/log" >&2; exit "$status"; }

@@ -1,0 +1,16 @@
+import std.core.Result.{Err, Ok}.
+import std.core.{Error, Result, Unit}.
+import std.system.Process.
+
+/** Generate PostgreSQL server bindings during a trusted application build. */
+module postgres.Functions.
+
+type BindingFailed.
+
+/** Build functions.so and install.sql in a new directory. No database connection is opened. */
+pub build(generator: String, library: String, schema: String, destination: String): Result[Unit, Error] ->
+    case Process.command(generator).with_arguments([library, schema, destination]).with_timeout_ms(60_000).run() {
+        Err(reason) -> Err(Error(BindingFailed, reason.message));
+        Ok(output) where output.status == 0 -> Ok(Unit);
+        Ok(output) -> Err(Error(BindingFailed, output.stderr))
+    }.

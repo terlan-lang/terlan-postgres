@@ -1,0 +1,14 @@
+import postgres.Functions.
+import std.core.Option.{Some}.
+import std.core.Result.{Err, Ok}.
+import std.system.Arguments.
+
+when {
+    Some(tool) <- Arguments.get(0);
+    Some(image) <- Arguments.get(1);
+    Some(output) <- Arguments.get(2)
+} else { _ -> Err("Expected generator, image and output directory") };
+case Functions.build(tool, image, "inventory", output) {
+    Ok(_) -> Ok(Unit);
+    Err(reason) -> Err(reason.message)
+}.

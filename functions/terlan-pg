@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Package the exact image inspected by the ABI into one PostgreSQL C module.
+set -euo pipefail
+if [[ $# != 3 ]]; then
+    echo "Usage: terlan-pg LIBRARY.tlib SCHEMA NEW_OUTPUT_DIRECTORY" >&2
+    exit 2
+fi
+root=$(cd "$(dirname "$0")" && pwd -P)
+terlan=$(realpath "${TERLAN_ROOT:-$root/../../terlan}")
+abi=$terlan/compiler/embedding
+bin=$abi/_build
+worker=$bin/terlan-eval
+std=$terlan/std
+if [[ ! -x "$root/_build/pg-bind" ]]; then
+    echo "Build the generator first with make -C $root" >&2
+    exit 1
+fi
+headers=${PG_INCLUDEDIR_SERVER:-$(pg_config --includedir-server)}
+image=$(realpath "$1")
+schema=$2
+dest=$(realpath -m "$3")
+if [[ -e "$dest" || -L "$dest" ]]; then
+    echo "Choose a new directory for the PostgreSQL module" >&2
+    exit 1
+fi
+stage=$(mktemp -d "$(dirname "$dest")/.terlan-pg.XXXXXXXX")
+trap 'rm -r -- "$stage"' EXIT
+cd "$stage"
+cp -- "$image" library.tlib
+"$root/_build/pg-bind" "$worker" "$std" library.tlib "$schema" "$dest/functions.so"
+# .incbin avoids converting a large VM image to C source.
+cat > image.S <<'ASM'
+.section .rodata
+.global terlan_pg_image
+.hidden terlan_pg_image
+terlan_pg_image:
+.incbin "library.tlib"
+.global terlan_pg_end
+.hidden terlan_pg_end
+terlan_pg_end:
+.section .note.GNU-stack,"",@progbits
+ASM
+mkdir output
+"${CC:-cc}" -std=gnu11 -Wall -Werror -fPIC -shared -I"$abi/include" -I. -isystem "$headers" \
+    -DTERLAN_WORKER="\"$worker\"" -DTERLAN_STD="\"$std\"" \
+    "$root/bridge/bridge.c" image.S -L"$bin" -lterlan -Wl,-rpath,"$bin" -o output/functions.so
+mv install.sql output/
+mv -T output "$dest"

@@ -2,6 +2,18 @@
 
 Import `postgres.Driver` and call `Driver.connect(url)` to obtain an actor-owned PostgreSQL pool. The pool uses the existing `std.db.Postgres` query and transaction operations. Live execution currently requires a Terlan runtime with the `postgres-libpq` feature.
 
+## Server-side functions
+
+To call compiled Terlan functions from PostgreSQL, use the optional
+[functions component](functions/README.md). Run `make -C functions` to build
+the generator. The `functions/terlan-pg` command reads a compiled library's
+export table and produces a server module and SQL declarations.
+[postgres.Functions.build](src/postgres/Functions.terl) exposes the same
+command to trusted Terlan build scripts.
+
+Applications using only the driver, migrations or SQL verifier can skip
+this build. They do not need PostgreSQL server development headers.
+
 ## Migrations
 
 `postgres.Commands.run()` implements the application command protocol for

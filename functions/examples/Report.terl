@@ -1,0 +1,21 @@
+import std.collections.List.
+import std.core.{Error, Result}.
+import std.db.Postgres.{Connection}.
+
+module inventory.Report.
+
+pub struct Line {
+    code: String,
+    units: Int,
+    label: String,
+}.
+
+/** Use the caller's Turlo transaction and its project scope. */
+pub restock(connection: Connection, minimum: Int, project: String): Result[List[Line], Error] ->
+    connection.sql[Line] {
+        SELECT code, inventory.reorder(quantity, ${minimum}) AS units,
+               inventory.label(code, quantity, ${minimum}) AS label
+        FROM products
+        WHERE project = ${project}
+        ORDER BY code
+    }.
