@@ -158,10 +158,3 @@ and row triggers. Run `make -C functions check-events` to exercise
 [notification delivery](../notifications/README.md) with the same compiler.
 Turlo's `make test-sql-exports-db` exercises the application
 connection and savepoints.
-
-To run the same checks with SQL generated from [Report.terl](examples/Report.terl),
-use `make -C functions check-template`. This requires a compiler supporting
-`--sql-verifier` and `jq`. Set `TEMPLATE_ROOT` to that compiler checkout if
-it differs from `TERLAN_ROOT`. The target builds the native verifier with
-Cargo unless `SQL_VERIFIER` points to an existing executable. It checks
-the bound parameter types and executes the generated statement with psql.

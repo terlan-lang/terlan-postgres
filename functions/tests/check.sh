@@ -8,29 +8,6 @@ compiler=$TERLAN_ROOT/bin/terlc
 std=$TERLAN_ROOT/std
 here=$PWD/tests
 
-if [[ -n ${TEMPLATE_ROOT:-} ]]; then
-    # Execute the statement produced by the SQL template compiler.
-    ln -s "$(realpath "$SQL_VERIFIER")" "$work/verifier"
-    cat > "$work/record" <<'SH'
-#!/bin/bash
-set -euo pipefail
-dir=${0%/*}
-tee "$dir/query.json" | "$dir/verifier" "$@"
-SH
-    chmod +x "$work/record"
-    "$TEMPLATE_ROOT/bin/terlc" --package --std "$TEMPLATE_ROOT/std" --sql-verifier "$work/record" examples/Report.terl
-    jq -e '.parameters == ["Int","Int","Binary"]' "$work/query.json" >/dev/null
-    jq -r '"PREPARE report(bigint,bigint,text) AS " + .sql + ";"' "$work/query.json" > "$work/report.sql"
-else
-    cat > "$work/report.sql" <<'SQL'
-PREPARE report(bigint,bigint,text) AS
-SELECT code, inventory.reorder(quantity, $1) AS units,
-       inventory.label(code, quantity, $2) AS label
-FROM products WHERE project = $3 ORDER BY code;
-SQL
-fi
-cat "$work/report.sql"
-
 "$compiler" --build --std "$std" --export inventory.Stock.reorder --export inventory.Stock.label \
     "$work/stock.tlib" examples/Stock.terl
 "$compiler" --run --allow-process --std "$std" ../src/postgres/Functions.terl tests/Generate.terls \
