@@ -29,3 +29,10 @@ check check-template: all
 	TERLAN_ROOT="$(ROOT)" TEMPLATE_ROOT="$(if $(filter check-template,$@),$(abspath $(TEMPLATE_ROOT)))" \
 	    SQL_VERIFIER="$(abspath $(SQL_VERIFIER))" CC="$(CC)" \
 	    tests/with-test-db bash tests/check.sh
+
+# Use the same self-hosted compiler for exports and the listener.
+.PHONY: check-events
+check-events: all
+	$(MAKE) -C ../notifications
+	TERLAN_ROOT="$(ROOT)" CC="$(CC)" \
+	    tests/with-test-db bash -ec 'bash tests/triggers.sh && cd .. && bash notifications/tests/check.sh'

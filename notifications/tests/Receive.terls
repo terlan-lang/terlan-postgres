@@ -1,0 +1,24 @@
+import postgres.Notifications.{Event, ListenerDisconnected, ListenerReady, Notification, Subscription, listen}.
+import std.core.Option.{Some}.
+import std.core.Result.{Err, Ok}.
+import std.core.{Error, Result}.
+import std.io.Console.
+import std.system.Environment.
+
+receive_event(event: Event): Result[Bool, Error] ->
+    case event.kind {
+        ListenerReady -> (Console.println("ready ${event.pid}"); Ok(true));
+        ListenerDisconnected -> (Console.println("disconnected ${event.pid}"); Ok(true));
+        Notification ->
+            (Console.println("${event.channel} ${event.pid} ${event.payload}"); Ok(event.payload != "stop"))
+    }.
+
+when {
+    Some(helper) <- Environment.get("LISTENER_HELPER");
+    Some(connection) <- Environment.get("LISTENER_CONNECTION");
+    Some(channel) <- Environment.get("LISTENER_CHANNEL")
+} else { _ -> Err("Expected helper, connection and channel") };
+case listen(Subscription(helper = helper, connection = connection, channel = channel, timeout_ms = 30_000), receive_event) {
+    Ok(_) -> (Console.println("closed"); Ok(Unit));
+    Err(reason) -> Err(reason.message)
+}.

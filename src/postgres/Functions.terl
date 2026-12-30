@@ -1,3 +1,4 @@
+import std.collections.List.
 import std.core.Result.{Err, Ok}.
 import std.core.{Error, Result, Unit}.
 import std.system.Process.
@@ -9,7 +10,19 @@ type BindingFailed.
 
 /** Build functions.so and install.sql in a new directory. No database connection is opened. */
 pub build(generator: String, library: String, schema: String, destination: String): Result[Unit, Error] ->
-    case Process.command(generator).with_arguments([library, schema, destination]).with_timeout_ms(60_000).run() {
+    build_with_triggers(generator, library, schema, destination, []).
+
+trigger_flags(names: List[String]): List[String] ->
+    case names {
+        [] -> [];
+        [name | rest] -> ["--trigger", name].concat(trigger_flags(rest))
+    }.
+
+/** Register selected fully qualified exports as PostgreSQL trigger functions. */
+pub build_with_triggers(generator: String, library: String, schema: String, destination: String,
+    triggers: List[String]): Result[Unit, Error] ->
+    let args = [library, schema, destination].concat(trigger_flags(triggers));
+    case Process.command(generator).with_arguments(args).with_timeout_ms(60_000).run() {
         Err(reason) -> Err(Error(BindingFailed, reason.message));
         Ok(output) where output.status == 0 -> Ok(Unit);
         Ok(output) -> Err(Error(BindingFailed, output.stderr))

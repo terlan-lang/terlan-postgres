@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Package the exact image inspected by the ABI into one PostgreSQL C module.
 set -euo pipefail
-if [[ $# != 3 ]]; then
-    echo "Usage: terlan-pg LIBRARY.tlib SCHEMA NEW_OUTPUT_DIRECTORY" >&2
+if [[ $# -lt 3 ]]; then
+    echo "Usage: terlan-pg LIBRARY.tlib SCHEMA NEW_OUTPUT_DIRECTORY [--trigger MODULE.FUNCTION]..." >&2
     exit 2
 fi
 root=$(cd "$(dirname "$0")" && pwd -P)
@@ -19,6 +19,7 @@ headers=${PG_INCLUDEDIR_SERVER:-$(pg_config --includedir-server)}
 image=$(realpath "$1")
 schema=$2
 dest=$(realpath -m "$3")
+shift 3
 if [[ -e "$dest" || -L "$dest" ]]; then
     echo "Choose a new directory for the PostgreSQL module" >&2
     exit 1
@@ -27,7 +28,7 @@ stage=$(mktemp -d "$(dirname "$dest")/.terlan-pg.XXXXXXXX")
 trap 'rm -r -- "$stage"' EXIT
 cd "$stage"
 cp -- "$image" library.tlib
-"$root/_build/pg-bind" "$worker" "$std" library.tlib "$schema" "$dest/functions.so"
+"$root/_build/pg-bind" "$worker" "$std" library.tlib "$schema" "$dest/functions.so" "$@"
 # .incbin avoids converting a large VM image to C source.
 cat > image.S <<'ASM'
 .section .rodata

@@ -3,6 +3,7 @@
 set -euo pipefail
 : "${TERLAN_PG_TEST_DIR:?Run through make -C functions check}"
 work=$TERLAN_PG_TEST_DIR
+bash tests/triggers.sh
 compiler=$TERLAN_ROOT/bin/terlc
 std=$TERLAN_ROOT/std
 here=$PWD/tests

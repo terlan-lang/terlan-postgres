@@ -14,6 +14,15 @@ command to trusted Terlan build scripts.
 Applications using only the driver, migrations or SQL verifier can skip
 this build. They do not need PostgreSQL server development headers.
 
+## Row triggers and notifications
+
+Use [Terlan row triggers](functions/README.md#row-triggers) to validate,
+skip or modify writes and publish a payload from an `AFTER` trigger.
+[postgres.Notifications](notifications/README.md) delivers committed
+notifications to a Terlan callback on a dedicated connection. It also
+works with ordinary SQL `NOTIFY` and `pg_notify` calls. The listener only
+needs the optional libpq helper and the self-hosted Terlan toolchain.
+
 ## Migrations
 
 `postgres.Commands.run()` implements the application command protocol for

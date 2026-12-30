@@ -1,12 +1,16 @@
 /* Compiled with a private export list and the matching TLIB image. */
 #include "postgres.h"
 #include "fmgr.h"
+#include "access/htup_details.h"
 #include "catalog/pg_type_d.h"
+#include "commands/async.h"
+#include "commands/trigger.h"
 #include "mb/pg_wchar.h"
 #include "miscadmin.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/rel.h"
 
 #include "terlan.h"
 
@@ -48,7 +52,7 @@ static Oid sql_type(terlan_kind_t kind) {
     return InvalidOid;
 }
 
-static const terlan_export_t *resolve(FunctionCallInfo fcinfo, const char *name) {
+static const terlan_export_t *resolve(FunctionCallInfo fcinfo, const char *name, bool trigger) {
     FmgrInfo *info = fcinfo->flinfo;
     Binding *binding = info->fn_extra;
     if (binding) return binding->function;
@@ -74,7 +78,8 @@ static const terlan_export_t *resolve(FunctionCallInfo fcinfo, const char *name)
     Oid result = get_func_signature(info->fn_oid, &types, &nargs);
     const terlan_export_t *fn = terlan_library_find(binding->library, name);
     if (!fn || get_func_retset(info->fn_oid) || nargs != PG_NARGS()
-        || terlan_export_arity(fn) != (size_t)nargs || sql_type(terlan_export_return(fn)) != result)
+        || (trigger ? (nargs != 0 || result != TRIGGEROID)
+                    : (terlan_export_arity(fn) != (size_t)nargs || sql_type(terlan_export_return(fn)) != result)))
         elog(ERROR, "Unexpected PostgreSQL signature for %s", name);
     for (int i = 0; i < nargs; ++i)
         if (sql_type(terlan_export_parameter(fn, i)) != types[i])
@@ -115,28 +120,26 @@ static Datum convert(terlan_result_t *r, terlan_kind_t kind) {
     return (Datum)0;
 }
 
-static Datum invoke(FunctionCallInfo fcinfo, const char *name) {
-    CHECK_FOR_INTERRUPTS();
-    const terlan_export_t *fn = resolve(fcinfo, name);
-    terlan_arg_t args[FUNC_MAX_ARGS];
-    for (int i = 0; i < PG_NARGS(); ++i) {
-        if (PG_ARGISNULL(i)) PG_RETURN_NULL();
-        args[i].kind = terlan_export_parameter(fn, i);
-        switch (args[i].kind) {
-            case TERLAN_INT: args[i].value.integer = PG_GETARG_INT64(i); break;
-            case TERLAN_FLOAT: args[i].value.floating = PG_GETARG_FLOAT8(i); break;
-            case TERLAN_BOOL: args[i].value.boolean = PG_GETARG_BOOL(i); break;
-            case TERLAN_STRING:
-            case TERLAN_BYTES: {
-                struct varlena *v = PG_GETARG_VARLENA_PP(i);
-                args[i].value.buffer.data = VARDATA_ANY(v);
-                args[i].value.buffer.length = VARSIZE_ANY_EXHDR(v);
-                break;
-            }
-            default: elog(ERROR, "Unsupported Terlan argument");
+static terlan_arg_t argument(terlan_kind_t kind, Datum value) {
+    terlan_arg_t arg = { .kind = kind };
+    switch (kind) {
+        case TERLAN_INT: arg.value.integer = DatumGetInt64(value); break;
+        case TERLAN_FLOAT: arg.value.floating = DatumGetFloat8(value); break;
+        case TERLAN_BOOL: arg.value.boolean = DatumGetBool(value); break;
+        case TERLAN_STRING:
+        case TERLAN_BYTES: {
+            struct varlena *v = PG_DETOAST_DATUM_PACKED(value);
+            arg.value.buffer.data = VARDATA_ANY(v);
+            arg.value.buffer.length = VARSIZE_ANY_EXHDR(v);
+            break;
         }
+        default: elog(ERROR, "Unsupported Terlan argument");
     }
-    terlan_result_t *r = terlan_export_call(fn, args, PG_NARGS());
+    return arg;
+}
+
+static Datum call_export(const terlan_export_t *fn, const terlan_arg_t *args) {
+    terlan_result_t *r = terlan_export_call(fn, args, terlan_export_arity(fn));
     check_result(r);
     Datum result = (Datum)0;
     PG_TRY();
@@ -151,6 +154,19 @@ static Datum invoke(FunctionCallInfo fcinfo, const char *name) {
     CHECK_FOR_INTERRUPTS();
     return result;
 }
+
+static inline Datum invoke(FunctionCallInfo fcinfo, const char *name) {
+    CHECK_FOR_INTERRUPTS();
+    const terlan_export_t *fn = resolve(fcinfo, name, false);
+    terlan_arg_t args[FUNC_MAX_ARGS];
+    for (int i = 0; i < PG_NARGS(); ++i) {
+        if (PG_ARGISNULL(i)) PG_RETURN_NULL();
+        args[i] = argument(terlan_export_parameter(fn, i), PG_GETARG_DATUM(i));
+    }
+    return call_export(fn, args);
+}
+
+#include "trigger.h"
 
 #define TERLAN_FUNCTION(symbol, name, arity)                                       \
     StaticAssertDecl(arity <= FUNC_MAX_ARGS, "Too many SQL arguments for " name);  \

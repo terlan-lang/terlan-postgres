@@ -1,0 +1,12 @@
+import std.core.String.
+
+module inventory.Changes.
+
+pub valid(quantity: Int): Bool -> quantity >= 0.
+
+pub removable(locked: Bool): Bool -> not locked.
+
+pub change(previous: Int, quantity: Int): Int -> quantity - previous.
+
+pub changed(code: String, previous: Int, quantity: Int): String ->
+    "${code}:${previous}->${quantity}".

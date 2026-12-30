@@ -73,6 +73,55 @@ It needs process permission and the same environment as the command above.
 It creates the files without opening a database connection. See the
 [executable example](tests/Generate.terls).
 
+## Row triggers
+
+Mark each trigger export with `--trigger` when generating the bindings.
+It becomes a zero-argument SQL function returning `trigger`. Other exports
+in the same library remain SQL scalar functions. The Terlan build API is
+[Functions.build_with_triggers](tests/Triggers.terls).
+
+Run the following from the repository root after building the generator.
+Use a fresh disposable database for this example.
+
+```sh
+"$TERLAN_ROOT/bin/terlc" --build --std "$TERLAN_ROOT/std" \
+    --export inventory.Changes.valid --export inventory.Changes.removable \
+    --export inventory.Changes.change --export inventory.Changes.changed \
+    functions/_build/changes.tlib functions/examples/Changes.terl
+functions/terlan-pg functions/_build/changes.tlib changes functions/_build/changes-v1 \
+    --trigger inventory.Changes.valid --trigger inventory.Changes.removable \
+    --trigger inventory.Changes.change --trigger inventory.Changes.changed
+psql -X -v ON_ERROR_STOP=1 -1 -c 'CREATE SCHEMA changes' \
+    -f functions/_build/changes-v1/install.sql -f functions/examples/triggers.sql
+```
+
+In [Changes.terl](examples/Changes.terl), `change(previous, quantity)`
+returns the difference between two integers. Its [trigger](examples/triggers.sql)
+writes that result into the pending row.
+
+```sql
+CREATE TRIGGER track_delta BEFORE UPDATE ON stock
+FOR EACH ROW EXECUTE FUNCTION changes.change('set.delta', 'old.quantity', 'new.quantity');
+```
+
+The first trigger argument selects the action. Each remaining argument
+binds one Terlan parameter in order. Use `old.column` for updates and deletes,
+and `new.column` for inserts and updates. Column names are case-sensitive.
+
+| Action | Timing | Terlan result | Effect |
+| --- | --- | --- | --- |
+| `check` | BEFORE | Bool | False raises a check violation (23514) |
+| `filter` | BEFORE | Bool | False skips this row |
+| `set.column` | BEFORE INSERT or UPDATE | Matching scalar | Replaces one field in NEW |
+| `notify.channel` | AFTER | String | Queues a notification for delivery at commit |
+
+Use ordinary `FOR EACH ROW` triggers. The bridge checks bindings when
+the trigger fires. Missing columns, unavailable row versions, NULL inputs
+and type mismatches abort the statement. Use a SQL `WHEN` clause to exclude
+NULL values. Generated columns cannot be set or read from NEW before the write.
+The [listener example](../notifications/README.md) receives the payload
+from `changes.changed` after commit.
+
 ## Call from a typed template
 
 The [inventory report](examples/Report.terl) takes a transaction connection. PostgreSQL
@@ -104,8 +153,10 @@ make -C functions check
 Set `PG_BINDIR` to override the server and client tools reported by
 `pg_config`. The test uses a new cluster on a private Unix socket with
 TCP disabled and removes the cluster on exit. The [check](tests/check.sh)
-covers all five scalar kinds, duplicate signatures, NULL handling and error
-propagation. Turlo's `make test-sql-exports-db` exercises the application
+covers all five scalar kinds, duplicate signatures, NULL handling, errors
+and row triggers. Run `make -C functions check-events` to exercise
+[notification delivery](../notifications/README.md) with the same compiler.
+Turlo's `make test-sql-exports-db` exercises the application
 connection and savepoints.
 
 To run the same checks with SQL generated from [Report.terl](examples/Report.terl),

@@ -38,7 +38,14 @@ static std::string sql_literal(const std::string &s) {
 }
 
 int main(int argc, char **argv) try {
-    if (argc != 6) throw std::runtime_error("Expected WORKER STD_DIR IMAGE SCHEMA MODULE_PATH");
+    if (argc < 6) throw std::runtime_error("Expected WORKER STD_DIR IMAGE SCHEMA MODULE_PATH");
+    std::set<std::string> triggers;
+    for (int i = 6; i < argc; i += 2) {
+        if (std::string(argv[i]) != "--trigger" || i + 1 == argc)
+            throw std::runtime_error("Expected --trigger MODULE.FUNCTION");
+        if (!triggers.insert(argv[i + 1]).second)
+            throw std::runtime_error("Duplicate trigger export: " + std::string(argv[i + 1]));
+    }
     if (terlan_abi_version() != TERLAN_ABI_VERSION) throw std::runtime_error("Incompatible Terlan ABI");
     const auto schema = identifier(argv[4]);
     const auto path = sql_literal(argv[5]);
@@ -68,19 +75,23 @@ int main(int argc, char **argv) try {
         const auto local = identifier(name.substr(name.rfind('.') + 1));
         const auto symbol = "terlan_sql_" + std::to_string(i);
         const auto arity = terlan_export_arity(fn);
+        const bool trigger = triggers.erase(name) != 0;
         std::string signature = schema + "." + local + "(";
-        for (size_t j = 0; j < arity; ++j) {
+        for (size_t j = 0; !trigger && j < arity; ++j) {
             if (j) signature += ", ";
             signature += sql_type(terlan_export_parameter(fn, j));
         }
         signature += ")";
         if (!signatures.insert(signature).second)
             throw std::runtime_error("Duplicate SQL signature: " + signature);
-        source << "TERLAN_FUNCTION(" << symbol << ", \"" << name << "\", " << arity << ")\n";
+        source << (trigger ? "TERLAN_TRIGGER(" : "TERLAN_FUNCTION(")
+               << symbol << ", \"" << name << "\", " << arity << ")\n";
         sql << "-- " << name << "\nCREATE FUNCTION " << signature << " RETURNS "
-            << sql_type(terlan_export_return(fn)) << "\n    AS " << path << ", '" << symbol
+            << (trigger ? "trigger" : sql_type(terlan_export_return(fn))) << "\n    AS " << path << ", '" << symbol
             << "' LANGUAGE C STRICT VOLATILE PARALLEL UNSAFE;\n";
     }
+    if (!triggers.empty())
+        throw std::runtime_error("Unknown trigger export: " + *triggers.begin());
     source.close();
     sql.close();
     return 0;

@@ -1,0 +1,94 @@
+import std.core.Result.{Err, Ok}.
+import std.core.{Error, Result, String, Unit}.
+import std.system.Process.{Stream, command, limits}.
+import std.vm.Bytes.
+
+/** A PostgreSQL subscription owned by the actor running listen. */
+module postgres.Notifications.
+
+pub struct Subscription {
+    helper: String,
+    channel: String,
+    connection: String = "",
+    timeout_ms: Int = 21_600_000,
+}.
+
+/** LISTEN has committed. Reconcile durable state on each ListenerReady. */
+pub type ListenerReady.
+pub type ListenerDisconnected.
+pub type Notification.
+pub type Kind = ListenerReady | ListenerDisconnected | Notification.
+
+/** The PID identifies the sender for a Notification and the listener otherwise. */
+pub struct Event {
+    kind: Kind,
+    channel: String,
+    pid: Int,
+    payload: String,
+}.
+
+type ListenerFailed.
+
+failure(message: String): Error -> Error(ListenerFailed, message).
+
+/** Handle arbitrary pipe boundaries, including splits inside a UTF-8 character. */
+consume(stream: Stream, channel: String, pending: Bytes, handle: (Event) -> Result[Bool, Error]): Result[Unit, Error] ->
+    when { true <- pending.length() >= 12 } else {
+        _ -> read_more(stream, channel, pending, handle)
+    };
+    let tag = pending.read_uint_be(0, 32);
+    let pid = pending.read_uint_be(32, 32);
+    let size = pending.read_uint_be(64, 32);
+    when {
+        true <- pid > 0 and size <= 65_535;
+        true <- tag == 2 or ((tag == 1 or tag == 3) and size == 0)
+    } else { _ -> Err(failure("Invalid listener frame")) };
+    let end = 12 + size;
+    when { true <- pending.length() >= end } else {
+        _ -> read_more(stream, channel, pending, handle)
+    };
+    when { Ok(payload) <- pending.slice(12, size).to_utf8() } else {
+        _ -> Err(failure("Invalid notification encoding"))
+    };
+    let kind = case tag { 1 -> ListenerReady; 3 -> ListenerDisconnected; _ -> Notification };
+    let event = Event(kind = kind, channel = channel, pid = pid, payload = payload);
+    case handle(event) {
+        Err(reason) -> Err(reason);
+        Ok(false) -> Ok(Unit);
+        Ok(true) -> consume(stream, channel, pending.slice(end, pending.length() - end), handle)
+    }.
+
+read_more(stream: Stream, channel: String, pending: Bytes, handle: (Event) -> Result[Bool, Error]): Result[Unit, Error] ->
+    when { Ok(chunk) <- stream.next_chunk() } else {
+        Err(reason) -> Err(failure(reason.message))
+    };
+    case chunk.source {
+        "pending" -> read_more(stream, channel, pending, handle);
+        "stdout" -> consume(stream, channel, pending.concat(chunk.data), handle);
+        "stderr" -> case chunk.data.to_utf8() {
+            Ok(message) -> Err(failure(message));
+            _ -> Err(failure("PostgreSQL listener failed"))
+        };
+        _ -> Err(failure("PostgreSQL listener exited"))
+    }.
+
+/** Call handle in order until it returns Ok(false) or an error. Always close
+ * the stream when the loop returns. Pass a trusted absolute helper path. */
+pub listen(subscription: Subscription, handle: (Event) -> Result[Bool, Error]): Result[Unit, Error] ->
+    let channel = subscription.channel;
+    when {
+        true <- channel.byte_size() > 0 and channel.byte_size() <= 63;
+        true <- subscription.connection.byte_size() <= 65_536
+    } else { _ -> Err(failure("Invalid channel or connection length")) };
+    let request = command(subscription.helper).with_arguments([channel]).with_stdin(subscription.connection)
+        .with_timeout_ms(subscription.timeout_ms).with_output_limit_bytes(limits().maximum_output_bytes);
+    when { Ok(stream) <- request.stream(4096) } else {
+        Err(reason) -> Err(failure(reason.message))
+    };
+    let result = read_more(stream, channel, Bytes.from_utf8(""), handle);
+    let closed = stream.close();
+    case {result, closed} {
+        {Err(reason), _} -> Err(reason);
+        {_, Err(reason)} -> Err(failure(reason.message));
+        _ -> Ok(Unit)
+    }.
