@@ -283,7 +283,7 @@ pub(super) fn project(
             let alias = first.alias.as_deref();
             expressions::validate(select, order, source, alias, parameters)?;
             return projection_fields(
-                &scope.snapshot.metadata,
+                scope.snapshot,
                 &select.projection,
                 Some(select),
                 source,
@@ -372,7 +372,7 @@ pub(super) fn project(
     let sources = Sources::Joined(&tables, &output, outer);
     expressions::validate(select, order, sources, None, parameters)?;
     projection_fields(
-        &scope.snapshot.metadata,
+        scope.snapshot,
         &select.projection,
         Some(select),
         sources,

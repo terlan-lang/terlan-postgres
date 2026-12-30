@@ -152,7 +152,7 @@ pub(super) fn describe(
         return Ok(None);
     }
     projection_fields(
-        &snapshot.metadata,
+        snapshot,
         items,
         None,
         super::Sources::One(relation),

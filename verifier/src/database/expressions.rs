@@ -897,12 +897,53 @@ fn document_result(expr: &Expr, relation: Sources<'_>, alias: Option<&str>) -> O
     }
 }
 
+/// A timestamp's text output preserves NULL. Formatting can also yield
+/// NULL for infinite timestamps or an empty format, even on required columns.
+fn temporal_text(expr: &Expr, relation: Sources<'_>, alias: Option<&str>) -> Option<Shape> {
+    use sqlparser::ast::{DataType, FunctionArg::Unnamed, FunctionArgExpr::Expr as Arg};
+    let timestamp = |value: &Expr| {
+        let column = direct_column(ungroup(value), relation, alias).ok()??;
+        (column.user_type_schema == "pg_catalog"
+            && matches!(column.user_type_name.as_str(), "timestamp" | "timestamptz"))
+        .then_some(column.nullable)
+    };
+    let expr = ungroup(expr);
+    if let Expr::Cast {
+        expr,
+        data_type: DataType::Text,
+        ..
+    } = expr
+    {
+        return Some(("text", timestamp(expr)?));
+    }
+    let (name, args) = plain_call(expr)?;
+    let [Unnamed(Arg(value)), Unnamed(Arg(format))] = args else {
+        return None;
+    };
+    if name != "to_char" || scalar(format, relation, alias)?.0 != "text" {
+        return None;
+    }
+    if let Some((function, args)) = plain_call(ungroup(value)) {
+        let [Unnamed(Arg(zone)), Unnamed(Arg(input))] = args else {
+            return None;
+        };
+        if function != "timezone" || scalar(zone, relation, alias)?.0 != "text" {
+            return None;
+        }
+        timestamp(input)?;
+    } else {
+        timestamp(value)?;
+    }
+    Some(("text", true))
+}
+
 /// Infer only supported expressions, keeping ordinary projections separate.
 fn calculation(expr: &Expr, relation: Sources<'_>, alias: Option<&str>) -> Option<Shape> {
     arithmetic(expr, relation, alias)
         .or_else(|| document_result(expr, relation, alias))
         .or_else(|| integer_result(expr, relation, alias))
         .or_else(|| builtin_result(expr, relation, alias))
+        .or_else(|| temporal_text(expr, relation, alias))
         .or_else(|| predicate(expr, relation, alias))
         .or_else(|| branch_plan(expr, relation, alias).map(|(shape, _)| shape))
 }

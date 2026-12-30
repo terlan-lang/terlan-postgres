@@ -3,6 +3,7 @@ use super::*;
 fn snapshot() -> DatabaseSchemaSnapshot {
     DatabaseSchemaSnapshot {
         metadata: Default::default(),
+        enums: Vec::new(),
         relations: vec![SchemaRelation {
             schema: "public".into(),
             name: "users".into(),
@@ -2020,4 +2021,66 @@ fn casts_preserve_nulls_and_column_names() {
     assert_eq!(fields[0].source_column.user_type_name, "int8");
     assert_eq!(fields[1].source_column.user_type_name, "varchar");
     assert_eq!(projection_names(fields), ["id", "label"]);
+}
+
+#[test]
+fn enum_output_requires_the_qualified_catalog_type() {
+    let mut schema = snapshot();
+    schema.enums =
+        serde_json::from_str(r#"[{"schema":"public","name":"visibility","labels":["team"]}]"#)
+            .unwrap();
+    let stmt = crate::checked_statement("SELECT id::text AS label FROM users", 0).unwrap();
+    for (namespace, kind, nullable, expected) in [
+        ("other", "visibility", false, None),
+        ("public", "custom", false, None),
+        ("public", "visibility", false, Some(false)),
+        ("public", "visibility", true, Some(true)),
+    ] {
+        let id = &mut schema.relations[0].columns[0];
+        id.user_type_schema = namespace.into();
+        id.user_type_name = kind.into();
+        id.nullable = nullable;
+        let result = statement_schema_projection(&stmt, &schema, &[]).unwrap();
+        assert_eq!(
+            result.map(|fields| {
+                assert_eq!(fields[0].source_column.user_type_name, "text");
+                fields[0].source_column.nullable
+            }),
+            expected
+        );
+    }
+}
+
+#[test]
+fn timestamp_formatting_can_return_null_for_infinite_values() {
+    for nullable in [true, false] {
+        let mut schema = snapshot();
+        let id = &mut schema.relations[0].columns[0];
+        id.user_type_name = "timestamptz".into();
+        id.nullable = nullable;
+        for (expr, expected) in [
+            ("to_char(id, 'YYYY')", Some(true)),
+            (
+                "coalesce(pg_catalog.to_char(timezone('UTC', id), 'YYYY'), id::text)",
+                Some(nullable),
+            ),
+            ("custom.to_char(id, 'YYYY')", None),
+            ("to_char(custom.timezone('UTC', id), 'YYYY')", None),
+            ("to_char(timezone(1, id), 'YYYY')", None),
+            ("to_char(timezone('UTC', display_name), 'YYYY')", None),
+            ("to_char(id, 1)", None),
+        ] {
+            let sql = format!("SELECT {expr} AS time FROM users");
+            let stmt = crate::checked_statement(&sql, 0).unwrap();
+            let result = statement_schema_projection(&stmt, &schema, &[]).unwrap();
+            assert_eq!(
+                result.map(|fields| {
+                    assert_eq!(fields[0].source_column.user_type_name, "text");
+                    fields[0].source_column.nullable
+                }),
+                expected,
+                "{expr}"
+            );
+        }
+    }
 }

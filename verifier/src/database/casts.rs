@@ -56,7 +56,7 @@ pub(super) fn describe(
     expr: &Expr,
     sources: Sources<'_>,
     alias: Option<&str>,
-    metadata: &Metadata,
+    snapshot: &super::DatabaseSchemaSnapshot,
 ) -> Result<Option<SchemaColumn>, Error> {
     let Expr::Cast {
         expr, data_type, ..
@@ -74,6 +74,7 @@ pub(super) fn describe(
     let Some(source) = joins::resolve_column(input, sources, alias)? else {
         return Ok(None);
     };
+    let metadata = &snapshot.metadata;
     let domain = metadata
         .domains
         .iter()
@@ -105,7 +106,15 @@ pub(super) fn describe(
                     | "float8"
             )
     };
+    // Enum output to text uses PostgreSQL's I/O coercion without a pg_cast row.
+    let enum_text = schema == "pg_catalog"
+        && name == "text"
+        && snapshot
+            .enums
+            .iter()
+            .any(|e| e.schema == source.user_type_schema && e.name == source.user_type_name);
     if !same
+        && !enum_text
         && cast.is_none()
         && !(builtin(schema, name) && builtin(&source.user_type_schema, &source.user_type_name))
     {

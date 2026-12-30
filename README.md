@@ -101,6 +101,26 @@ executes the conversion and checks domain constraints. Custom casts in
 arbitrary expressions and implicit conversions involving custom types
 still need live verification.
 
+For an enum column, `visibility::text` preserves nullability when the
+snapshot lists the enum under its exact schema and name. PostgreSQL uses
+the enum's output function for this conversion, so no cast entry is needed.
+
+Formatting a timestamp with `to_char` can return SQL NULL for an infinite
+value. Use the original timestamp as a text fallback to keep infinity
+distinct from a missing value.
+
+```sql
+SELECT coalesce(
+    to_char(timezone('UTC', created_at), 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+    created_at::text
+) AS created_at
+FROM events
+```
+
+For a `timestamptz` column this returns UTC text for finite instants,
+`infinity` or `-infinity` for the two special values, and NULL for a missing
+instant. The verifier derives the result's nullability from the column.
+
 For the compiler's `snapshot` action, `scripts/Migrate.terls` receives the
 absolute migration directory, absolute output path, and check flag after the
 action. This replaces the development/confirmation arguments for that action.

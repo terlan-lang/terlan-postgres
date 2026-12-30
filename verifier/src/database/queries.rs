@@ -88,7 +88,7 @@ impl Scope<'_> {
                     let sources = joins::Sources::Joined(&[], &[], outer);
                     super::expressions::validate(select, order, sources, None, self.parameters)?;
                     return super::projection_fields(
-                        &self.snapshot.metadata,
+                        self.snapshot,
                         &select.projection,
                         Some(select),
                         sources,

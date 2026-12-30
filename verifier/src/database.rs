@@ -25,7 +25,15 @@ mod tests;
 pub(crate) struct DatabaseSchemaSnapshot {
     #[serde(rename = "providerMetadata", default)]
     metadata: casts::Metadata,
+    #[serde(default)]
+    enums: Vec<SchemaEnum>,
     relations: Vec<SchemaRelation>,
+}
+
+#[derive(Deserialize)]
+struct SchemaEnum {
+    schema: String,
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -178,7 +186,7 @@ fn resolve_relation<'a>(
 }
 
 fn projection_fields(
-    metadata: &casts::Metadata,
+    snapshot: &DatabaseSchemaSnapshot,
     items: &[SelectItem],
     select: Option<&Select>,
     relation: Sources<'_>,
@@ -205,7 +213,7 @@ fn projection_fields(
                 append_wildcard(relation, &mut fields, &mut seen)?;
             }
             SelectItem::UnnamedExpr(expression) => {
-                if let Some(column) = casts::describe(expression, relation, alias, metadata)? {
+                if let Some(column) = casts::describe(expression, relation, alias, snapshot)? {
                     append_output(column.name.clone(), &column, &mut fields, &mut seen)?;
                     continue;
                 }
@@ -219,7 +227,7 @@ fn projection_fields(
                 alias: output,
             } => {
                 let name = postgres_identifier_name(output);
-                if let Some(column) = casts::describe(expr, relation, alias, metadata)? {
+                if let Some(column) = casts::describe(expr, relation, alias, snapshot)? {
                     append_output(name, &column, &mut fields, &mut seen)?;
                     continue;
                 }
